@@ -63,7 +63,7 @@ public class SleepVisualPreviewDriver : UdonSharpBehaviour
             "星光穿过玻璃在房间漫延",
             "把所有喧嚣都放进梦里面",
             "听风穿过云层写下的诗篇",
-            "此刻世界安静得像一张唱片",
+            "此刻世界安静得像一张唱片轻轻旋转在深夜的微光里面",
             "微光里我们慢慢闭上双眼"
         };
 
@@ -245,6 +245,11 @@ public class SleepVisualPreviewDriver : UdonSharpBehaviour
     public void SetThemeDark() { SetTheme(0); }
     public void SetThemeVivid() { SetTheme(1); }
     public void SetThemeAdaptive() { SetTheme(2); }
+    public void SetThemeSleep() { SetTheme(3); }
+    public void TogglePerformanceMode()
+    {
+        if (themeController != null) themeController.TogglePerformanceMode();
+    }
     public void LoadCover0() { LoadDemoTrack(0); }
     public void LoadCover1() { LoadDemoTrack(1); }
     public void LoadCover2() { LoadDemoTrack(2); }

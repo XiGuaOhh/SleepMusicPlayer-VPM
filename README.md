@@ -18,19 +18,28 @@
 - **TMP SDF 歌词引擎与丝滑雪坡动效**
   - 歌词舞台升级为 TextMeshPro Dynamic SDF 字体（`NotoSansSC_SleepSDF.asset`）搭配 `SleepTMPLyricSDF.shader`，支持非激活行真光学景深失焦模糊（`_BlurSoftness`）、上下舞台边缘渐隐与连续平滑包络逐字扫光（消除句尾回弹卡顿）。
   - 优化 `SleepMusicLyricsController.cs`：统一左对齐基准字号与缩放比例、Quintic 交错滚动动画与顶部离场平滑淡出；支持播放/暂停时封面在平面与曲面下原地柔缓缩放呼吸。
-- **三套视觉主题与外围全局联动**
-  - 新增 `SleepMusicThemeController.cs`，支持 **「眠境暗夜 / 鲜艳果味 / 封面自适应」** 三套主题平滑过渡。
+- **三/四套视觉主题、`PlayerData` 持久化与外围全局联动**
+  - 新增 `SleepMusicThemeController.cs`，支持 **「眠境暗夜 / 鲜艳果味 / 封面自适应 / 极暗微光」** 四套主题平滑过渡；其中新增第 4 套 **「极暗微光」** 专为 VR 极暗睡眠场景提供低亮度月白视觉体验。
+  - 新增 **VRChat `PlayerData` 本地持久化**：自动记忆本地玩家的主题选择与省电降载开关（仅在 `Utilities.IsValid(player) && player.isLocal` 且非离线模式生效）。
   - 「封面自适应」模式下，外围液体玻璃部件（底部控制条、设置行、主题按钮、右侧播放列表）及高亮歌词色同步跟随切歌 Crossfade 融色；切至无封面黑胶时同步平滑回落至中性暗玻璃与暖金色。
+- **AudioLink 零依赖低音律动、长歌词防截断与 Quest/省电优化**
+  - `SleepAmbientBackdrop.shader` 与 `SleepAlbumCoverCard.shader` 内置零依赖 `SampleAudioLinkBass()`，场景存在 VRChat AudioLink（`_AudioTexture` 宽度 `>= 16`）时自动驱动氛围光斑与背光随低音呼吸律动，无 AudioLink 时零开销静默回落。
+  - `SleepMusicLyricsController.cs` 在 `SwitchLyricLine` 中加入按右侧栏宽自适应缩字（`0.62 ~ 1.0`），超长中英混合歌词不裁切不溢出且 GPU 逐字扫光 `_TextWidth` 全程精准对齐。
+  - 全量运行时 Shader 属性写入（主题/歌词/弹幕控制器 `99+` 处调用）重构为 `VRCShader.PropertyToID` 缓存，消除每帧字符串哈希 lookup。
+  - 新增 **Quest / 移动端性能降载模式**（`_PerformanceMode` 与 `SHADER_API_MOBILE` / `SHADER_API_GLES3` 自动分支）：背景流体缩减至 2 层并跳过 IGN 抖动、歌词跳过外围辉光、封面保留轻量 Fresnel 反光。
 - **一体版控制栏与设置行优化**
   - 升级 `SleepMusicPlayer (All-in-One).prefab` 与 `SleepPlayerUIController.cs` 的液体玻璃材质与 `CanvasGroup` 缓动动画（进度条与音量抽屉展开/收起、设置行自动折叠、HUD 自动隐身）。
   - 在 `SettingsRow_Container` 内新增「主题切换」圆角液体玻璃按钮并重排 4 组控件对称居中布局，消除按钮越界与 9-slice 白线拉伸伪影。
 - **曲面屏非均匀缩放与 VizVid 1.8.3 兼容性修复**
   - 全部 7 个曲面着色器新增基于 `unity_ObjectToWorld` 缩放比自动计算的 `zScaleFix`，修复 `All-in-One` 下非均匀 Z 轴缩放导致的曲面畸变，并按世界尺度折算 `CurvedCoverMesh` 前置偏移。
   - 在 `ReadPlayerVar()` 中增加 `GetProgramVariableType(varName) != null` 安全前置探测，彻底消除配合 VizVid 1.8.3 轮询状态时疯狂打印 `Could not find symbol` 的红字报错。
-- **离线视觉预览工作流**
-  - 新增 `Editor/SleepVisualPreviewWindow.cs` 与 `Runtime/SleepVisualPreviewDriver.cs`，支持菜单一键升级预制体与创建离线预览场景（免后端直测三套主题、5 组测试封面、播放暂停缩放与平面/曲面屏效果）。
+- **离线视觉预览与 ClientSim 测试工作流**
+  - 新增 `Editor/SleepVisualPreviewWindow.cs` 与 `Runtime/SleepVisualPreviewDriver.cs`：支持菜单一键升级预制体、创建离线预览场景、创建含 `VRCWorld` 的 **ClientSim 联机测试场景**（`Tools -> 眠境音乐播放器 -> 4. 创建 ClientSim 联机测试场景`），以及调试窗内日文/韩文/生僻字 TMP **Fallback 字体一键绑定**。
 
 ---
+
+### Apple Music 质感四主题 / 融色 / 长歌词 / 曲面实机预览
+![Apple Music 视觉效果预览](docs/preview-apple-music.gif)
 
 ![纯歌词与封面舞台实机渲染预览](docs/preview-stage.gif)
 

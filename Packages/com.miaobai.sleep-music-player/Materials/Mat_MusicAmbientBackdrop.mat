@@ -33,6 +33,7 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _AudioLinkIntensity: 0.55
     - _BlurRadius: 0.24
     - _BrightLift: 0.08
     - _Crossfade: 1
@@ -42,6 +43,7 @@ Material:
     - _GrainAmount: 0.002
     - _HasCover: 0
     - _MipLevel: 6
+    - _PerformanceMode: 0
     - _SatBoost: 1.35
     - _StageWidth: 1600
     m_Colors:

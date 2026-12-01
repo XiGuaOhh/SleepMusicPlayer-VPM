@@ -35,8 +35,8 @@ Material:
     - _IsActive: 1
     - _StageWidth: 1600
     - _StartX: -186.36798
-    - _Sweep: 0.5838055
-    - _TextWidth: 511.05994
+    - _Sweep: 0.79239553
+    - _TextWidth: 859.5058
     m_Colors:
     - _ActiveColor: {r: 0.97999996, g: 0.78, b: 0.5, a: 1}
     - _Color: {r: 1, g: 1, b: 1, a: 1}

@@ -41,16 +41,18 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _AudioLinkIntensity: 0.55
     - _BacklightIntensity: 0.85
     - _CornerRadius: 0.085
     - _Crossfade: 1
     - _CurveAngle: 0
     - _HasCover: 0
+    - _PerformanceMode: 0
     - _SpecularIntensity: 0.22
     - _StageWidth: 1600
-    - _UseCoverRim: 1
-    - _VinylSpin: 3.70655
+    - _UseCoverRim: 0
+    - _VinylSpin: 0.5253137
     m_Colors:
     - _MeshRect: {r: 0, g: 0, b: 0, a: 0}
-    - _RimColor: {r: 0.98, g: 0.92, b: 0.85, a: 0.62}
+    - _RimColor: {r: 0.95, g: 0.74, b: 0.48, a: 0.55}
   m_BuildTextureStacks: []

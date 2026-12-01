@@ -41,14 +41,15 @@ Material:
     - _ColorMask: 15
     - _Crossfade: 1
     - _CurveAngle: 0
-    - _FadeBottomY: -480
-    - _FadeRange: 140
-    - _FadeTopY: 480
+    - _FadeBottomY: -409.5
+    - _FadeRange: 126
+    - _FadeTopY: 409.5
     - _FlipFade: 1
     - _FloatHeight: 6
     - _GradientScale: 10
     - _HasCover: 0
     - _IsActive: 1
+    - _PerformanceMode: 0
     - _ScaleX: 1
     - _ScaleY: 1
     - _Sharpness: 0
@@ -59,17 +60,17 @@ Material:
     - _StencilOp: 0
     - _StencilReadMask: 255
     - _StencilWriteMask: 255
-    - _Sweep: 0
-    - _TextWidth: 511.05994
+    - _Sweep: 0.79239553
+    - _TextWidth: 770.96
     - _TextureHeight: 2048
     - _TextureWidth: 2048
-    - _UseCoverAccent: 1
+    - _UseCoverAccent: 0
     - _WeightBold: 0.5
     - _WeightNormal: 0
     - _WeightOffset: 0.03
     m_Colors:
-    - _ActiveColor: {r: 0.98, g: 0.88, b: 0.72, a: 1}
+    - _ActiveColor: {r: 0.98, g: 0.78, b: 0.5, a: 1}
     - _FaceColor: {r: 1, g: 1, b: 1, a: 1}
-    - _GlowColor: {r: 1, g: 0.96, b: 0.9, a: 1}
-    - _IdleColor: {r: 0.92, g: 0.92, b: 0.94, a: 0.66}
+    - _GlowColor: {r: 1, g: 0.88, b: 0.68, a: 1}
+    - _IdleColor: {r: 0.88, g: 0.86, b: 0.83, a: 0.76}
   m_BuildTextureStacks: []

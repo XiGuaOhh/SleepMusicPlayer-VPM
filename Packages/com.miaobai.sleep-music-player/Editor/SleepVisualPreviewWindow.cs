@@ -25,10 +25,13 @@ public class SleepVisualPreviewWindow : EditorWindow
     private const string PrefabStagePath = PkgRoot + "/Prefabs/SleepMusicStage (Lyrics & Cover Only).prefab";
     private const string PrefabAllInOnePath = PkgRoot + "/Prefabs/SleepMusicPlayer (All-in-One).prefab";
     private const string PreviewScenePath = "Assets/Scenes/SleepMusic_AppleMusicPreview.unity";
+    private const string ClientSimScenePath = "Assets/Scenes/SleepMusic_ClientSimTest.unity";
+    private const string VrcWorldPrefabPath = "Packages/com.vrchat.worlds/Samples/UdonExampleScene/Prefabs/VRCWorld.prefab";
 
     private float _curveDeg;
     private float _scrubSec = 6.5f;
     private SleepVisualPreviewDriver _driver;
+    private TMP_FontAsset _fallbackFontAsset;
 
     [MenuItem("Tools/眠境音乐播放器/1. 构建 Apple Music 视觉资产并升级预制体", false, 110)]
     public static void BuildAllAndUpgradePrefabs()
@@ -203,6 +206,83 @@ public class SleepVisualPreviewWindow : EditorWindow
         Debug.Log("[眠境视觉升级] 离线预览场景已保存到: " + PreviewScenePath + "，点击 Play 即可直接预览全部 Apple Music 效果！");
     }
 
+    [MenuItem("Tools/眠境音乐播放器/4. 创建 ClientSim 联机测试场景 (含 VRCWorld)", false, 113)]
+    public static void CreateClientSimTestScene()
+    {
+        if (!AssetDatabase.IsValidFolder("Assets/Scenes"))
+        {
+            AssetDatabase.CreateFolder("Assets", "Scenes");
+        }
+
+        Scene scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
+
+        if (Object.FindObjectOfType<EventSystem>() == null)
+        {
+            new GameObject("EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
+        }
+
+        GameObject vrcWorldPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(VrcWorldPrefabPath);
+        if (vrcWorldPrefab != null)
+        {
+            GameObject vrcWorld = (GameObject)PrefabUtility.InstantiatePrefab(vrcWorldPrefab, scene);
+            vrcWorld.name = "VRCWorld";
+            vrcWorld.transform.position = Vector3.zero;
+            vrcWorld.transform.rotation = Quaternion.identity;
+        }
+        else
+        {
+            Debug.LogWarning("[眠境视觉升级] 未找到 VRCWorld 预制体: " + VrcWorldPrefabPath + "，请确认已安装 VRChat Worlds SDK。");
+        }
+
+        GameObject floor = GameObject.CreatePrimitive(PrimitiveType.Plane);
+        floor.name = "ClientSim_Floor";
+        floor.transform.position = Vector3.zero;
+        floor.transform.localScale = new Vector3(4f, 1f, 4f);
+        Renderer floorRenderer = floor.GetComponent<Renderer>();
+        if (floorRenderer != null && floorRenderer.sharedMaterial != null)
+        {
+            Material darkFloor = new Material(floorRenderer.sharedMaterial);
+            darkFloor.color = new Color(0.06f, 0.07f, 0.09f, 1f);
+            floorRenderer.sharedMaterial = darkFloor;
+        }
+
+        GameObject allInOnePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(PrefabAllInOnePath);
+        GameObject prefab = (allInOnePrefab != null && CountMissingScripts(allInOnePrefab) == 0)
+            ? allInOnePrefab
+            : AssetDatabase.LoadAssetAtPath<GameObject>(PrefabStagePath);
+        if (prefab == null)
+        {
+            Debug.LogError("[眠境视觉升级] 找不到播放器预制体: " + PrefabAllInOnePath);
+            return;
+        }
+
+        GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab, scene);
+        instance.name = "SleepMusicPlayer_ClientSim";
+        instance.transform.position = new Vector3(0f, 1.85f, 4.5f);
+        instance.transform.rotation = Quaternion.identity;
+
+        Camera cam = Camera.main;
+        Canvas[] allCanvases = instance.GetComponentsInChildren<Canvas>(true);
+        for (int i = 0; i < allCanvases.Length; i++)
+        {
+            Canvas c = allCanvases[i];
+            if (c == null) continue;
+            c.worldCamera = cam;
+            if (c.GetComponent<GraphicRaycaster>() == null) c.gameObject.AddComponent<GraphicRaycaster>();
+        }
+
+        if (cam != null)
+        {
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color(0.03f, 0.035f, 0.05f, 1f);
+            cam.transform.position = new Vector3(0f, 1.6f, 0f);
+            cam.transform.LookAt(instance.transform.position, Vector3.up);
+        }
+
+        EditorSceneManager.SaveScene(scene, ClientSimScenePath);
+        Debug.Log("[眠境视觉升级] ClientSim 联机测试场景已保存到: " + ClientSimScenePath + "（含 VRCWorld 与 PlayerData 持久化就绪）");
+    }
+
     [MenuItem("Tools/眠境音乐播放器/3. 打开 Apple Music 视觉离线预览面板", false, 112)]
     public static void ShowWindow()
     {
@@ -227,6 +307,17 @@ public class SleepVisualPreviewWindow : EditorWindow
         EditorGUILayout.BeginHorizontal();
         if (GUILayout.Button("构建资产并升级预制体", GUILayout.Height(26))) BuildAllAndUpgradePrefabs();
         if (GUILayout.Button("打开离线预览场景", GUILayout.Height(26))) CreateOrOpenPreviewScene();
+        if (GUILayout.Button("打开 ClientSim 场景", GUILayout.Height(26))) CreateClientSimTestScene();
+        EditorGUILayout.EndHorizontal();
+
+        EditorGUILayout.Space(6);
+        EditorGUILayout.LabelField("多语言 Fallback 字体扩展 (日/韩/生僻字)", EditorStyles.boldLabel);
+        EditorGUILayout.BeginHorizontal();
+        _fallbackFontAsset = (TMP_FontAsset)EditorGUILayout.ObjectField(_fallbackFontAsset, typeof(TMP_FontAsset), false);
+        if (GUILayout.Button("一键绑定 Fallback 字体", GUILayout.Width(170)))
+        {
+            BindFallbackFont(_fallbackFontAsset);
+        }
         EditorGUILayout.EndHorizontal();
 
         EditorGUILayout.Space(8);
@@ -243,12 +334,14 @@ public class SleepVisualPreviewWindow : EditorWindow
             return;
         }
 
-        EditorGUILayout.LabelField("1. 视觉主题切换 (C 方案三套主题)", EditorStyles.boldLabel);
+        EditorGUILayout.LabelField("1. 视觉主题切换与省电降载 (四套主题 + Quest 模式)", EditorStyles.boldLabel);
         EditorGUILayout.BeginHorizontal();
         if (GUILayout.Button("眠境暗夜 (护眼)")) SendDriverEvent("SetThemeDark");
         if (GUILayout.Button("鲜艳果味 (原生)")) SendDriverEvent("SetThemeVivid");
         if (GUILayout.Button("封面自适应 (流光)")) SendDriverEvent("SetThemeAdaptive");
+        if (GUILayout.Button("极暗微光 (助眠)")) SendDriverEvent("SetThemeSleep");
         EditorGUILayout.EndHorizontal();
+        if (GUILayout.Button("切换 Quest / 省电降载模式", GUILayout.Height(22))) SendDriverEvent("TogglePerformanceMode");
 
         EditorGUILayout.Space(6);
         EditorGUILayout.LabelField("2. 切换测试封面 (验证融色与防重影)", EditorStyles.boldLabel);
@@ -300,6 +393,36 @@ public class SleepVisualPreviewWindow : EditorWindow
         if (_driver == null) return;
         UdonBehaviour backing = UdonSharpEditorUtility.GetBackingUdonBehaviour(_driver);
         if (backing != null) backing.SetProgramVariable(varName, value);
+    }
+
+    private static void BindFallbackFont(TMP_FontAsset fallback)
+    {
+        if (fallback == null)
+        {
+            Debug.LogWarning("[眠境视觉升级] 请先拖入一个日文/韩文/生僻字 TMP_FontAsset，再点击绑定。");
+            return;
+        }
+        TMP_FontAsset mainFont = AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(FontAssetPath);
+        if (mainFont == null)
+        {
+            Debug.LogError("[眠境视觉升级] 未找到主字体资产: " + FontAssetPath);
+            return;
+        }
+        if (mainFont.fallbackFontAssetTable == null)
+        {
+            mainFont.fallbackFontAssetTable = new List<TMP_FontAsset>();
+        }
+        if (!mainFont.fallbackFontAssetTable.Contains(fallback))
+        {
+            mainFont.fallbackFontAssetTable.Add(fallback);
+            EditorUtility.SetDirty(mainFont);
+            AssetDatabase.SaveAssets();
+            Debug.Log("[眠境视觉升级] 已成功将 Fallback 字体绑定至 NotoSansSC_SleepSDF: " + fallback.name);
+        }
+        else
+        {
+            Debug.Log("[眠境视觉升级] Fallback 字体已存在于 NotoSansSC_SleepSDF 表中: " + fallback.name);
+        }
     }
 
     private static TMP_FontAsset CreateOrUpdateFontAsset(bool forceRebuild = false)
@@ -445,6 +568,8 @@ public class SleepVisualPreviewWindow : EditorWindow
             backdropMat.SetFloat("_BrightLift", 0.08f);
             backdropMat.SetFloat("_GlowIntensity", 0.22f);
             backdropMat.SetFloat("_GrainAmount", 0.002f);
+            backdropMat.SetFloat("_AudioLinkIntensity", 0.55f);
+            backdropMat.SetFloat("_PerformanceMode", 0f);
         }
 
         if (cardMat != null)
@@ -457,6 +582,8 @@ public class SleepVisualPreviewWindow : EditorWindow
             cardMat.SetFloat("_Crossfade", 1f);
             cardMat.SetFloat("_BacklightIntensity", 0.85f);
             cardMat.SetFloat("_SpecularIntensity", 0.22f);
+            cardMat.SetFloat("_AudioLinkIntensity", 0.55f);
+            cardMat.SetFloat("_PerformanceMode", 0f);
         }
 
         Texture atlasTex = fontAsset.atlasTexture;
@@ -470,6 +597,7 @@ public class SleepVisualPreviewWindow : EditorWindow
             m.SetTexture("_PrevThemeTex", ambPrev);
             m.SetFloat("_Crossfade", 1f);
             m.SetFloat("_HasCover", 0f);
+            m.SetFloat("_PerformanceMode", 0f);
             m.SetFloat("_TextureWidth", fontAsset.atlasWidth);
             m.SetFloat("_TextureHeight", fontAsset.atlasHeight);
             m.SetFloat("_IsActive", i == 2 ? 1f : 0f);
@@ -496,6 +624,7 @@ public class SleepVisualPreviewWindow : EditorWindow
             metaTmpMat.SetFloat("_FadeTopY", 9999f);
             metaTmpMat.SetFloat("_FadeBottomY", -9999f);
             metaTmpMat.SetFloat("_WeightOffset", 0.02f);
+            metaTmpMat.SetFloat("_PerformanceMode", 0f);
         }
 
         ConfigureGlassMat(glassCapsuleMat, new Vector4(1460f, 310f, 72f, 0f), ambCurr, ambPrev);

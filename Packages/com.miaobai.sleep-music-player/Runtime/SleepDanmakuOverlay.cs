@@ -24,6 +24,12 @@ public class SleepDanmakuOverlay : UdonSharpBehaviour
     private const float DefaultHalfH = 540f;
     private const float SeekJumpThresholdSec = 1.5f;
 
+    private int _idCurveAngle;
+    private int _idStageWidth;
+    private int _idStageHeight;
+    private int _idOutlineWidth;
+    private bool _shaderIdsReady;
+
     // 弹幕类型常量（与主流 B 站 / 弹幕接口 ty 字段一致，方便后续扩展新模式）
     private const int ModeScroll = 1;
     private const int ModeBottom = 4;
@@ -192,14 +198,25 @@ public class SleepDanmakuOverlay : UdonSharpBehaviour
         }
     }
 
+    private void EnsureShaderIds()
+    {
+        if (_shaderIdsReady) return;
+        _shaderIdsReady = true;
+        _idCurveAngle = VRCShader.PropertyToID("_CurveAngle");
+        _idStageWidth = VRCShader.PropertyToID("_StageWidth");
+        _idStageHeight = VRCShader.PropertyToID("_StageHeight");
+        _idOutlineWidth = VRCShader.PropertyToID("_OutlineWidth");
+    }
+
     /// <summary>同步曲面屏弯曲弧度与画布尺寸至弹幕 GPU 着色器（含屏幕边缘裁剪）。</summary>
     public void ApplyScreenCurvature(float curveDegrees, float stageWidth)
     {
         if (danmakuGpuMaterial == null) return;
+        EnsureShaderIds();
         danmakuGpuMaterial.renderQueue = 3003;
-        danmakuGpuMaterial.SetFloat("_CurveAngle", Mathf.Clamp(curveDegrees, -90f, 90f) * Mathf.Deg2Rad);
-        danmakuGpuMaterial.SetFloat("_StageWidth", Mathf.Max(640f, stageWidth));
-        danmakuGpuMaterial.SetFloat("_StageHeight", Mathf.Max(360f, _canvasHalfH * 2f));
+        danmakuGpuMaterial.SetFloat(_idCurveAngle, Mathf.Clamp(curveDegrees, -90f, 90f) * Mathf.Deg2Rad);
+        danmakuGpuMaterial.SetFloat(_idStageWidth, Mathf.Max(640f, stageWidth));
+        danmakuGpuMaterial.SetFloat(_idStageHeight, Mathf.Max(360f, _canvasHalfH * 2f));
     }
 
     private void InitPool()
@@ -341,9 +358,10 @@ public class SleepDanmakuOverlay : UdonSharpBehaviour
     /// <summary>将透明度、加粗与 GPU 描边设置即时同步到材质与在屏槽位。</summary>
     public void ApplyRuntimeVisualSettings()
     {
+        EnsureShaderIds();
         if (danmakuGpuMaterial != null)
         {
-            danmakuGpuMaterial.SetFloat("_OutlineWidth", enableOutline ? Mathf.Clamp(outlineWidth, 0.5f, 3.0f) : 0f);
+            danmakuGpuMaterial.SetFloat(_idOutlineWidth, enableOutline ? Mathf.Clamp(outlineWidth, 0.5f, 3.0f) : 0f);
         }
         if (danmakuPool == null) return;
         FontStyle style = boldDanmakuText ? FontStyle.Bold : FontStyle.Normal;

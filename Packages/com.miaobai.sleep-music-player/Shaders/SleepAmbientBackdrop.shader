@@ -19,6 +19,8 @@ Shader "SleepSanctuary/GPU/MusicAmbientBackdrop"
         _CurveAngle ("曲面屏总弧度 (rad)", Range(-1.58, 1.58)) = 0.0
         _StageWidth ("舞台画布宽度 (px)", Float) = 1920.0
         _MeshRect ("细分网格映射 (cx,cy,w,h)", Vector) = (0, 0, 0, 0)
+        _AudioLinkIntensity ("AudioLink 律动强度", Range(0, 1.5)) = 0.55
+        _PerformanceMode ("性能降载模式 (Quest/省电)", Range(0, 1)) = 0
     }
 
     SubShader
@@ -63,6 +65,19 @@ Shader "SleepSanctuary/GPU/MusicAmbientBackdrop"
             float _CurveAngle;
             float _StageWidth;
             float4 _MeshRect;
+            sampler2D _AudioTexture;
+            float4 _AudioTexture_TexelSize;
+            float _AudioLinkIntensity;
+            float _PerformanceMode;
+
+            // 零依赖读取 VRChat 全局 _AudioTexture 低音/中低频能量，未部署 AudioLink 时静默返回 0
+            float SampleAudioLinkBass()
+            {
+                if (_AudioLinkIntensity <= 0.001 || _AudioTexture_TexelSize.z < 16.0) return 0.0;
+                float bass = tex2Dlod(_AudioTexture, float4(0.06, 0.125, 0.0, 0.0)).r;
+                float lowMid = tex2Dlod(_AudioTexture, float4(0.14, 0.375, 0.0, 0.0)).r;
+                return saturate(bass * 0.72 + lowMid * 0.28) * _AudioLinkIntensity;
+            }
 
             float2 RotateAroundCenter(float2 uv, float ang, float scale, float2 drift)
             {
@@ -77,18 +92,27 @@ Shader "SleepSanctuary/GPU/MusicAmbientBackdrop"
             {
                 float2 uv1 = RotateAroundCenter(uv,  t * 0.14,       0.64, float2(sin(t * 0.19),  cos(t * 0.17)) * 0.12);
                 float2 uv2 = RotateAroundCenter(uv, -t * 0.11 + 1.2, 0.58, float2(cos(t * 0.13), -sin(t * 0.21)) * 0.14);
-                float2 uv3 = RotateAroundCenter(uv,  t * 0.08 + 2.5, 0.74, float2(-sin(t * 0.15), cos(t * 0.11)) * 0.10);
-                float2 warp = float2(
-                    sin(uv.y * 3.14159 + t * 0.9) * 0.06,
-                    cos(uv.x * 3.14159 - t * 0.7) * 0.06
-                );
-                float2 uv4 = saturate(uv * 0.62 + 0.19 + warp);
 
                 float3 c1 = tex2Dlod(tex, float4(uv1, 0.0, _MipLevel)).rgb;
                 float3 c2 = tex2Dlod(tex, float4(uv2, 0.0, _MipLevel)).rgb;
-                float3 c3 = tex2Dlod(tex, float4(uv3, 0.0, _MipLevel)).rgb;
-                float3 c4 = tex2Dlod(tex, float4(uv4, 0.0, _MipLevel)).rgb;
-                return c1 * 0.32 + c2 * 0.28 + c3 * 0.22 + c4 * 0.18;
+
+                #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                    return c1 * 0.54 + c2 * 0.46;
+                #else
+                    if (_PerformanceMode > 0.5)
+                    {
+                        return c1 * 0.54 + c2 * 0.46;
+                    }
+                    float2 uv3 = RotateAroundCenter(uv,  t * 0.08 + 2.5, 0.74, float2(-sin(t * 0.15), cos(t * 0.11)) * 0.10);
+                    float2 warp = float2(
+                        sin(uv.y * 3.14159 + t * 0.9) * 0.06,
+                        cos(uv.x * 3.14159 - t * 0.7) * 0.06
+                    );
+                    float2 uv4 = saturate(uv * 0.62 + 0.19 + warp);
+                    float3 c3 = tex2Dlod(tex, float4(uv3, 0.0, _MipLevel)).rgb;
+                    float3 c4 = tex2Dlod(tex, float4(uv4, 0.0, _MipLevel)).rgb;
+                    return c1 * 0.32 + c2 * 0.28 + c3 * 0.22 + c4 * 0.18;
+                #endif
             }
 
             v2f vert(appdata v)
@@ -142,14 +166,15 @@ Shader "SleepSanctuary/GPU/MusicAmbientBackdrop"
                 // 动态漂浮的 Apple Music 液态高光团
                 float2 blobPosA = float2(0.32 + 0.16 * sin(t * 1.1), 0.55 + 0.18 * cos(t * 0.85));
                 float2 blobPosB = float2(0.72 + 0.14 * cos(t * 0.75), 0.38 + 0.16 * sin(t * 1.25));
+                float audioBass = SampleAudioLinkBass();
                 float auraA = exp(-dot(uv - blobPosA, uv - blobPosA) * 4.5);
                 float auraB = exp(-dot(uv - blobPosB, uv - blobPosB) * 5.2);
-                acc = saturate(acc * (1.0 + (auraA * 0.35 + auraB * 0.25) * _GlowIntensity));
+                acc = saturate(acc * (1.0 + (auraA * 0.35 + auraB * 0.25) * (_GlowIntensity + audioBass * 0.38)));
 
                 // 无封面时的暖光待机渐变
                 float2 p = uv - float2(0.28, 0.52);
                 float warmBlob = exp(-dot(p * float2(1.4, 2.2), p * float2(1.4, 2.2)) * 2.2);
-                float3 idleCol = _BaseTint.rgb + _WarmGlow.rgb * warmBlob * (0.12 + _GlowIntensity * 0.22);
+                float3 idleCol = _BaseTint.rgb + _WarmGlow.rgb * warmBlob * (0.12 + (_GlowIntensity + audioBass * 0.35) * 0.22);
 
                 float3 artCol = lerp(_BaseTint.rgb, acc * _DimFactor + _WarmGlow.rgb * (0.02 + _GlowIntensity * 0.05), 0.92);
                 float3 col = lerp(idleCol, artCol, _HasCover);
@@ -159,9 +184,14 @@ Shader "SleepSanctuary/GPU/MusicAmbientBackdrop"
                 float rightDark = lerp(1.0, lerp(0.84, 0.70, saturate(1.0 - _DimFactor)), smoothstep(0.30, 0.62, uv.x));
                 col *= lerp(0.62, 1.0, vig) * rightDark;
 
-                // IGN (Interleaved Gradient Noise) 亚像素抖动，消除 8-bit 色带同时保持画面纯净顺滑
-                float ign = frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715))));
-                col = saturate(col + (ign - 0.5) * (_GrainAmount + 0.002));
+                // IGN (Interleaved Gradient Noise) 亚像素抖动（省电/移动端跳过）
+                #if !defined(SHADER_API_MOBILE) && !defined(SHADER_API_GLES3)
+                if (_PerformanceMode < 0.5)
+                {
+                    float ign = frac(52.9829189 * frac(dot(i.pos.xy, float2(0.06711056, 0.00583715))));
+                    col = saturate(col + (ign - 0.5) * (_GrainAmount + 0.002));
+                }
+                #endif
 
                 // GPU SDF 圆角外框与细腻玻璃内描边
                 float2 q = abs(uv - 0.5) - float2(0.482, 0.468);

@@ -18,6 +18,8 @@ Shader "SleepSanctuary/GPU/AlbumCoverCard"
         _CurveAngle ("曲面屏总弧度 (rad)", Range(-1.58, 1.58)) = 0.0
         _StageWidth ("舞台画布宽度 (px)", Float) = 1920.0
         _MeshRect ("细分网格映射 (cx,cy,w,h)", Vector) = (0, 0, 0, 0)
+        _AudioLinkIntensity ("AudioLink 背光律动强度", Range(0, 1.5)) = 0.55
+        _PerformanceMode ("性能降载模式 (Quest/省电)", Range(0, 1)) = 0
     }
 
     SubShader
@@ -63,6 +65,18 @@ Shader "SleepSanctuary/GPU/AlbumCoverCard"
             float _CurveAngle;
             float _StageWidth;
             float4 _MeshRect;
+            sampler2D _AudioTexture;
+            float4 _AudioTexture_TexelSize;
+            float _AudioLinkIntensity;
+            float _PerformanceMode;
+
+            float SampleAudioLinkBass()
+            {
+                if (_AudioLinkIntensity <= 0.001 || _AudioTexture_TexelSize.z < 16.0) return 0.0;
+                float bass = tex2Dlod(_AudioTexture, float4(0.06, 0.125, 0.0, 0.0)).r;
+                float lowMid = tex2Dlod(_AudioTexture, float4(0.14, 0.375, 0.0, 0.0)).r;
+                return saturate(bass * 0.72 + lowMid * 0.28) * _AudioLinkIntensity;
+            }
 
             v2f vert(appdata v)
             {
@@ -149,25 +163,34 @@ Shader "SleepSanctuary/GPU/AlbumCoverCard"
                 }
                 float3 col = lerp(idle, art, _HasCover);
 
-                // 视角驱动 Fresnel 与斜向玻璃反光
+                // 视角驱动 Fresnel 与斜向玻璃反光（省电模式保留轻量 Fresnel）
                 float3 viewDir = normalize(UnityWorldSpaceViewDir(i.worldPos));
                 float ndv = saturate(abs(dot(normalize(i.worldNormal), viewDir)));
                 float fresnel = pow(1.0 - ndv, 2.8);
-                float sheenPos = (cardUV.x + cardUV.y) - (1.18 + viewDir.x * 0.22 - viewDir.y * 0.16);
-                float diagSheen = smoothstep(0.42, 0.0, abs(sheenPos));
-                col += (diagSheen * 0.35 + fresnel * 0.65) * _SpecularIntensity * mask;
+                if (_PerformanceMode > 0.5)
+                {
+                    col += fresnel * 0.50 * _SpecularIntensity * mask;
+                }
+                else
+                {
+                    float sheenPos = (cardUV.x + cardUV.y) - (1.18 + viewDir.x * 0.22 - viewDir.y * 0.16);
+                    float diagSheen = smoothstep(0.42, 0.0, abs(sheenPos));
+                    col += (diagSheen * 0.35 + fresnel * 0.65) * _SpecularIntensity * mask;
+                }
 
                 // 细边框（支持跟随封面主色）
                 float3 dynamicRim = normalize(max(SampleBacklight(float2(0.5, 0.5)), 0.05)) * 0.95 + 0.18;
                 float3 rimCol = lerp(_RimColor.rgb, saturate(dynamicRim), _UseCoverRim * _HasCover);
                 col = lerp(col, rimCol, smoothstep(0.010, 0.0, abs(d)) * _RimColor.a);
 
-                // 柔和外圈彩色背光 + 自然底部投影（告别死黑外框）
+                // 柔和外圈彩色背光 + 自然底部投影（随 AudioLink 低音律动呼吸）
+                float audioBass = SampleAudioLinkBass();
+                float dynBacklight = _BacklightIntensity * (1.0 + audioBass * 0.48);
                 float3 ambGlow = SampleBacklight(uv - float2(0.0, -0.015));
                 float glowFalloff = exp(-max(d, 0.0) * 34.0) * (1.0 - mask);
                 float shadowFalloff = smoothstep(0.068, 0.0, max(d, 0.0)) * 0.42 * (1.0 - mask);
-                float3 outerCol = ambGlow * (_BacklightIntensity * _HasCover) * 0.92 + float3(0.01, 0.01, 0.015) * 0.35;
-                float outerAlpha = saturate(glowFalloff * (0.45 + 0.45 * _HasCover) + shadowFalloff);
+                float3 outerCol = ambGlow * (dynBacklight * _HasCover) * 0.92 + float3(0.01, 0.01, 0.015) * 0.35;
+                float outerAlpha = saturate(glowFalloff * (0.45 + 0.45 * _HasCover + audioBass * 0.14 * _HasCover) + shadowFalloff);
 
                 col = lerp(outerCol, col, mask);
                 return fixed4(col, saturate(mask + outerAlpha));

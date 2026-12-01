@@ -26,6 +26,7 @@ Shader "SleepSanctuary/GPU/TMPLyricSDF"
         _UseCoverAccent ("主题色自适应权重", Range(0, 1)) = 0.0
         _CurveAngle ("曲面屏总弧度 (rad)", Range(-1.58, 1.58)) = 0.0
         _StageWidth ("舞台画布宽度 (px)", Float) = 1920.0
+        _PerformanceMode ("性能降载模式 (Quest/省电)", Range(0, 1)) = 0
 
         // TMP 标准兼容参数
         _TextureWidth ("Texture Width", Float) = 2048
@@ -120,6 +121,7 @@ Shader "SleepSanctuary/GPU/TMPLyricSDF"
             float _UseCoverAccent;
             float _CurveAngle;
             float _StageWidth;
+            float _PerformanceMode;
 
             v2f vert(appdata v)
             {
@@ -217,8 +219,14 @@ Shader "SleepSanctuary/GPU/TMPLyricSDF"
                 float3 activeRgb = lerp(_IdleColor.rgb, accent, sweepMask);
                 activeRgb = saturate(activeRgb + _GlowColor.rgb * (wordGlow * 0.26));
 
-                // 柔和的字符外围辉光（仅高亮句）
-                float halo = smoothstep(edge - 0.22, edge + 0.02, sdf) * 0.22 * _IsActive * (0.35 + wordGlow * 0.65);
+                // 柔和的字符外围辉光（仅高亮句；Quest / 省电模式跳过）
+                #if defined(SHADER_API_MOBILE) || defined(SHADER_API_GLES3)
+                float halo = 0.0;
+                #else
+                float halo = (_PerformanceMode > 0.5)
+                    ? 0.0
+                    : (smoothstep(edge - 0.22, edge + 0.02, sdf) * 0.22 * _IsActive * (0.35 + wordGlow * 0.65));
+                #endif
                 float outAlpha = saturate(glyphAlpha + halo * (1.0 - glyphAlpha));
 
                 // 舞台上下边界柔和渐隐

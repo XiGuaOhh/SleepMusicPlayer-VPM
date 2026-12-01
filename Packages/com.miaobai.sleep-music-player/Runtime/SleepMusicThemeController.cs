@@ -1,11 +1,12 @@
 using UdonSharp;
 using UnityEngine;
 using UnityEngine.UI;
+using VRC.SDK3.Persistence;
 using VRC.SDKBase;
 
 /// <summary>
-/// 眠境音乐视觉主题控制器：管理「眠境暗夜 / 鲜艳果味 / 封面自适应」三套 Apple Music 质感主题、
-/// 一次性 64x64 氛围预滤波、切歌 Crossfade 融色与全部舞台材质联动。
+/// 眠境音乐视觉主题控制器：管理「眠境暗夜 / 鲜艳果味 / 封面自适应 / 极暗微光」四套 Apple Music 质感主题、
+/// 一次性 64x64 氛围预滤波、切歌 Crossfade 融色、AudioLink 律动、Quest/省电降载与 PlayerData 本地持久化。
 /// </summary>
 [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
 public class SleepMusicThemeController : UdonSharpBehaviour
@@ -15,38 +16,57 @@ public class SleepMusicThemeController : UdonSharpBehaviour
     public const int ThemeSleepDark = 0;
     public const int ThemeAppleVivid = 1;
     public const int ThemeCoverAdaptive = 2;
+    public const int ThemeMidnightSleep = 3;
+    public const int ThemeCount = 4;
 
-    private const string PropMainTex = "_MainTex";
-    private const string PropPrevTex = "_PrevTex";
-    private const string PropAmbientTex = "_AmbientTex";
-    private const string PropPrevAmbientTex = "_PrevAmbientTex";
-    private const string PropThemeTex = "_ThemeTex";
-    private const string PropPrevThemeTex = "_PrevThemeTex";
-    private const string PropCrossfade = "_Crossfade";
-    private const string PropHasCover = "_HasCover";
-    private const string PropDimFactor = "_DimFactor";
-    private const string PropSatBoost = "_SatBoost";
-    private const string PropBrightLift = "_BrightLift";
-    private const string PropGlowIntensity = "_GlowIntensity";
-    private const string PropBacklightIntensity = "_BacklightIntensity";
-    private const string PropSpecularIntensity = "_SpecularIntensity";
-    private const string PropUseCoverRim = "_UseCoverRim";
-    private const string PropRimColor = "_RimColor";
-    private const string PropActiveColor = "_ActiveColor";
-    private const string PropIdleColor = "_IdleColor";
-    private const string PropGlowColor = "_GlowColor";
-    private const string PropUseCoverAccent = "_UseCoverAccent";
-    private const string PropTintColor = "_TintColor";
-    private const string PropBorderColor = "_BorderColor";
-    private const string PropHighlightColor = "_HighlightColor";
+    private const string KeySavedTheme = "SleepMusic_ThemeIndex";
+    private const string KeySavedPerfMode = "SleepMusic_PerfMode";
+
+    private int _idMainTex;
+    private int _idPrevTex;
+    private int _idAmbientTex;
+    private int _idPrevAmbientTex;
+    private int _idThemeTex;
+    private int _idPrevThemeTex;
+    private int _idCrossfade;
+    private int _idHasCover;
+    private int _idDimFactor;
+    private int _idSatBoost;
+    private int _idBrightLift;
+    private int _idGlowIntensity;
+    private int _idBacklightIntensity;
+    private int _idSpecularIntensity;
+    private int _idUseCoverRim;
+    private int _idRimColor;
+    private int _idActiveColor;
+    private int _idIdleColor;
+    private int _idGlowColor;
+    private int _idUseCoverAccent;
+    private int _idTintColor;
+    private int _idBorderColor;
+    private int _idHighlightColor;
+    private int _idAudioLinkIntensity;
+    private int _idPerformanceMode;
+    private bool _shaderIdsReady;
 
     #endregion
 
     #region Inspector 配置
 
-    [Header("视觉主题预设（0=眠境暗夜, 1=鲜艳果味, 2=封面自适应）")]
-    [Range(0, 2)]
+    [Header("视觉主题预设（0=眠境暗夜, 1=鲜艳果味, 2=封面自适应, 3=极暗微光）")]
+    [Range(0, 3)]
     public int themeIndex = ThemeSleepDark;
+
+    [Header("AudioLink 律动、性能降载与本地持久化")]
+    [Tooltip("零依赖读取 _AudioTexture 驱动氛围光斑与背光呼吸，0 为关闭")]
+    [Range(0f, 1.5f)]
+    public float audioLinkIntensity = 0.55f;
+
+    [Tooltip("Quest / 省电模式：跳过 IGN 抖动、高光辉光并将背景流体缩减至 2 层")]
+    public bool performanceMode = false;
+
+    [Tooltip("通过 VRChat PlayerData 自动记忆本地玩家的主题与省电模式偏好")]
+    public bool enablePersistence = true;
 
     [Tooltip("主题切换平滑过渡速度")]
     public float transitionSpeed = 2.5f;
@@ -141,8 +161,40 @@ public class SleepMusicThemeController : UdonSharpBehaviour
         EnsureInitialized();
     }
 
+    private void EnsureShaderIds()
+    {
+        if (_shaderIdsReady) return;
+        _shaderIdsReady = true;
+        _idMainTex = VRCShader.PropertyToID("_MainTex");
+        _idPrevTex = VRCShader.PropertyToID("_PrevTex");
+        _idAmbientTex = VRCShader.PropertyToID("_AmbientTex");
+        _idPrevAmbientTex = VRCShader.PropertyToID("_PrevAmbientTex");
+        _idThemeTex = VRCShader.PropertyToID("_ThemeTex");
+        _idPrevThemeTex = VRCShader.PropertyToID("_PrevThemeTex");
+        _idCrossfade = VRCShader.PropertyToID("_Crossfade");
+        _idHasCover = VRCShader.PropertyToID("_HasCover");
+        _idDimFactor = VRCShader.PropertyToID("_DimFactor");
+        _idSatBoost = VRCShader.PropertyToID("_SatBoost");
+        _idBrightLift = VRCShader.PropertyToID("_BrightLift");
+        _idGlowIntensity = VRCShader.PropertyToID("_GlowIntensity");
+        _idBacklightIntensity = VRCShader.PropertyToID("_BacklightIntensity");
+        _idSpecularIntensity = VRCShader.PropertyToID("_SpecularIntensity");
+        _idUseCoverRim = VRCShader.PropertyToID("_UseCoverRim");
+        _idRimColor = VRCShader.PropertyToID("_RimColor");
+        _idActiveColor = VRCShader.PropertyToID("_ActiveColor");
+        _idIdleColor = VRCShader.PropertyToID("_IdleColor");
+        _idGlowColor = VRCShader.PropertyToID("_GlowColor");
+        _idUseCoverAccent = VRCShader.PropertyToID("_UseCoverAccent");
+        _idTintColor = VRCShader.PropertyToID("_TintColor");
+        _idBorderColor = VRCShader.PropertyToID("_BorderColor");
+        _idHighlightColor = VRCShader.PropertyToID("_HighlightColor");
+        _idAudioLinkIntensity = VRCShader.PropertyToID("_AudioLinkIntensity");
+        _idPerformanceMode = VRCShader.PropertyToID("_PerformanceMode");
+    }
+
     private void EnsureInitialized()
     {
+        EnsureShaderIds();
         if (_initialized) return;
         _initialized = true;
 
@@ -153,7 +205,36 @@ public class SleepMusicThemeController : UdonSharpBehaviour
         ComputeThemeTargets(themeIndex);
         SnapCurrentToTarget();
         PushAllMaterialProperties();
+        PushPerformanceAndAudioLink();
         PushCrossfade(1f);
+    }
+
+    public override void OnPlayerRestored(VRCPlayerApi player)
+    {
+        if (!enablePersistence || !Utilities.IsValid(player) || !player.isLocal) return;
+        EnsureInitialized();
+
+        int savedTheme;
+        if (PlayerData.TryGetInt(player, KeySavedTheme, out savedTheme))
+        {
+            ApplyThemeInternal(savedTheme, false);
+        }
+
+        bool savedPerf;
+        if (PlayerData.TryGetBool(player, KeySavedPerfMode, out savedPerf))
+        {
+            performanceMode = savedPerf;
+            PushPerformanceAndAudioLink();
+        }
+    }
+
+    private void SavePreferences()
+    {
+        if (!enablePersistence) return;
+        VRCPlayerApi local = Networking.LocalPlayer;
+        if (!Utilities.IsValid(local)) return;
+        PlayerData.SetInt(KeySavedTheme, themeIndex);
+        PlayerData.SetBool(KeySavedPerfMode, performanceMode);
     }
 
     private void Update()
@@ -178,22 +259,43 @@ public class SleepMusicThemeController : UdonSharpBehaviour
 
     #region 公开接口
 
-    /// <summary>切换视觉主题（0=眠境暗夜, 1=鲜艳果味, 2=封面自适应），带平滑色彩过渡。</summary>
+    /// <summary>切换视觉主题（0=眠境暗夜, 1=鲜艳果味, 2=封面自适应, 3=极暗微光），带平滑色彩过渡与持久化。</summary>
     public void SetTheme(int index)
     {
+        ApplyThemeInternal(index, true);
+    }
+
+    private void ApplyThemeInternal(int index, bool persist)
+    {
         EnsureInitialized();
-        int clamped = ((index % 3) + 3) % 3;
+        int clamped = ((index % ThemeCount) + ThemeCount) % ThemeCount;
         themeIndex = clamped;
 
         SnapshotStartFromCurrent();
         ComputeThemeTargets(themeIndex);
         _themeT = 0f;
+        if (persist) SavePreferences();
     }
 
     /// <summary>循环切换下一套视觉主题。</summary>
     public void CycleTheme()
     {
-        SetTheme((themeIndex + 1) % 3);
+        SetTheme((themeIndex + 1) % ThemeCount);
+    }
+
+    /// <summary>切换 Quest / 省电降载模式并持久化。</summary>
+    public void SetPerformanceMode(bool enabled)
+    {
+        EnsureInitialized();
+        performanceMode = enabled;
+        PushPerformanceAndAudioLink();
+        SavePreferences();
+    }
+
+    /// <summary>翻转 Quest / 省电降载模式。</summary>
+    public void TogglePerformanceMode()
+    {
+        SetPerformanceMode(!performanceMode);
     }
 
     /// <summary>获取当前主题中文名称。</summary>
@@ -201,6 +303,7 @@ public class SleepMusicThemeController : UdonSharpBehaviour
     {
         if (themeIndex == ThemeAppleVivid) return "鲜艳果味";
         if (themeIndex == ThemeCoverAdaptive) return "封面自适应";
+        if (themeIndex == ThemeMidnightSleep) return "极暗微光";
         return "眠境暗夜";
     }
 
@@ -230,7 +333,7 @@ public class SleepMusicThemeController : UdonSharpBehaviour
         }
         else if (ambientBackdropMat != null)
         {
-            ambientBackdropMat.SetTexture(PropMainTex, decodedCover);
+            ambientBackdropMat.SetTexture(_idMainTex, decodedCover);
         }
     }
 
@@ -257,21 +360,22 @@ public class SleepMusicThemeController : UdonSharpBehaviour
     /// <summary>同步当前封面可见淡入权重，使自适应歌词与外围液体玻璃在切至无封面黑胶时同步平滑淡出。</summary>
     public void SetCoverBlend(float value)
     {
+        EnsureShaderIds();
         if (lyricSlotMats != null)
         {
             for (int i = 0; i < lyricSlotMats.Length; i++)
             {
-                if (lyricSlotMats[i] != null) lyricSlotMats[i].SetFloat(PropHasCover, value);
+                if (lyricSlotMats[i] != null) lyricSlotMats[i].SetFloat(_idHasCover, value);
             }
         }
 
-        if (metaTextMat != null) metaTextMat.SetFloat(PropHasCover, value);
+        if (metaTextMat != null) metaTextMat.SetFloat(_idHasCover, value);
 
         if (liquidGlassMats != null)
         {
             for (int i = 0; i < liquidGlassMats.Length; i++)
             {
-                if (liquidGlassMats[i] != null) liquidGlassMats[i].SetFloat(PropHasCover, value);
+                if (liquidGlassMats[i] != null) liquidGlassMats[i].SetFloat(_idHasCover, value);
             }
         }
     }
@@ -286,14 +390,14 @@ public class SleepMusicThemeController : UdonSharpBehaviour
 
         if (ambientBackdropMat != null)
         {
-            ambientBackdropMat.SetTexture(PropMainTex, ambientCurrRT);
-            if (ambientPrevRT != null) ambientBackdropMat.SetTexture(PropPrevTex, ambientPrevRT);
+            ambientBackdropMat.SetTexture(_idMainTex, ambientCurrRT);
+            if (ambientPrevRT != null) ambientBackdropMat.SetTexture(_idPrevTex, ambientPrevRT);
         }
 
         if (albumCardMat != null)
         {
-            albumCardMat.SetTexture(PropAmbientTex, ambientCurrRT);
-            if (ambientPrevRT != null) albumCardMat.SetTexture(PropPrevAmbientTex, ambientPrevRT);
+            albumCardMat.SetTexture(_idAmbientTex, ambientCurrRT);
+            if (ambientPrevRT != null) albumCardMat.SetTexture(_idPrevAmbientTex, ambientPrevRT);
         }
 
         if (lyricSlotMats != null)
@@ -302,15 +406,15 @@ public class SleepMusicThemeController : UdonSharpBehaviour
             {
                 Material m = lyricSlotMats[i];
                 if (m == null) continue;
-                m.SetTexture(PropThemeTex, ambientCurrRT);
-                if (ambientPrevRT != null) m.SetTexture(PropPrevThemeTex, ambientPrevRT);
+                m.SetTexture(_idThemeTex, ambientCurrRT);
+                if (ambientPrevRT != null) m.SetTexture(_idPrevThemeTex, ambientPrevRT);
             }
         }
 
         if (metaTextMat != null)
         {
-            metaTextMat.SetTexture(PropThemeTex, ambientCurrRT);
-            if (ambientPrevRT != null) metaTextMat.SetTexture(PropPrevThemeTex, ambientPrevRT);
+            metaTextMat.SetTexture(_idThemeTex, ambientCurrRT);
+            if (ambientPrevRT != null) metaTextMat.SetTexture(_idPrevThemeTex, ambientPrevRT);
         }
 
         if (liquidGlassMats != null)
@@ -319,32 +423,32 @@ public class SleepMusicThemeController : UdonSharpBehaviour
             {
                 Material g = liquidGlassMats[i];
                 if (g == null) continue;
-                g.SetTexture(PropThemeTex, ambientCurrRT);
-                if (ambientPrevRT != null) g.SetTexture(PropPrevThemeTex, ambientPrevRT);
+                g.SetTexture(_idThemeTex, ambientCurrRT);
+                if (ambientPrevRT != null) g.SetTexture(_idPrevThemeTex, ambientPrevRT);
             }
         }
     }
 
     private void PushCrossfade(float value)
     {
-        if (ambientBackdropMat != null) ambientBackdropMat.SetFloat(PropCrossfade, value);
-        if (albumCardMat != null) albumCardMat.SetFloat(PropCrossfade, value);
+        if (ambientBackdropMat != null) ambientBackdropMat.SetFloat(_idCrossfade, value);
+        if (albumCardMat != null) albumCardMat.SetFloat(_idCrossfade, value);
 
         if (lyricSlotMats != null)
         {
             for (int i = 0; i < lyricSlotMats.Length; i++)
             {
-                if (lyricSlotMats[i] != null) lyricSlotMats[i].SetFloat(PropCrossfade, value);
+                if (lyricSlotMats[i] != null) lyricSlotMats[i].SetFloat(_idCrossfade, value);
             }
         }
 
-        if (metaTextMat != null) metaTextMat.SetFloat(PropCrossfade, value);
+        if (metaTextMat != null) metaTextMat.SetFloat(_idCrossfade, value);
 
         if (liquidGlassMats != null)
         {
             for (int i = 0; i < liquidGlassMats.Length; i++)
             {
-                if (liquidGlassMats[i] != null) liquidGlassMats[i].SetFloat(PropCrossfade, value);
+                if (liquidGlassMats[i] != null) liquidGlassMats[i].SetFloat(_idCrossfade, value);
             }
         }
     }
@@ -394,6 +498,27 @@ public class SleepMusicThemeController : UdonSharpBehaviour
             _tgtGlassTint = new Color(0.09f, 0.10f, 0.13f, 0.68f);
             _tgtGlassBorder = new Color(1.0f, 0.98f, 0.96f, 0.30f);
             _tgtGlassHighlight = new Color(1.0f, 0.98f, 0.95f, 0.50f);
+        }
+        else if (idx == ThemeMidnightSleep)
+        {
+            // 3. 极暗微光：深宵熄屏级低亮度 + 微光柔和月白青字，专为 VR 极暗睡眠场景设计
+            _tgtDim = 0.14f;
+            _tgtSat = 1.05f;
+            _tgtBright = 0.02f;
+            _tgtGlow = 0.09f * playMul;
+            _tgtBacklight = 0.36f * playMul;
+            _tgtSpecular = 0.10f;
+            _tgtCoverRim = 0.15f;
+            _tgtCoverAccent = 0.0f;
+
+            _tgtActiveCol = new Color(0.74f, 0.80f, 0.90f, 0.94f);
+            _tgtIdleCol = new Color(0.56f, 0.60f, 0.68f, 0.52f);
+            _tgtGlowCol = new Color(0.70f, 0.78f, 0.92f, 0.75f);
+            _tgtRimCol = new Color(0.55f, 0.64f, 0.78f, 0.34f);
+
+            _tgtGlassTint = new Color(0.05f, 0.06f, 0.08f, 0.84f);
+            _tgtGlassBorder = new Color(0.82f, 0.86f, 0.94f, 0.16f);
+            _tgtGlassHighlight = new Color(0.84f, 0.88f, 0.96f, 0.24f);
         }
         else
         {
@@ -480,18 +605,18 @@ public class SleepMusicThemeController : UdonSharpBehaviour
     {
         if (ambientBackdropMat != null)
         {
-            ambientBackdropMat.SetFloat(PropDimFactor, _curDim);
-            ambientBackdropMat.SetFloat(PropSatBoost, _curSat);
-            ambientBackdropMat.SetFloat(PropBrightLift, _curBright);
-            ambientBackdropMat.SetFloat(PropGlowIntensity, _curGlow);
+            ambientBackdropMat.SetFloat(_idDimFactor, _curDim);
+            ambientBackdropMat.SetFloat(_idSatBoost, _curSat);
+            ambientBackdropMat.SetFloat(_idBrightLift, _curBright);
+            ambientBackdropMat.SetFloat(_idGlowIntensity, _curGlow);
         }
 
         if (albumCardMat != null)
         {
-            albumCardMat.SetFloat(PropBacklightIntensity, _curBacklight);
-            albumCardMat.SetFloat(PropSpecularIntensity, _curSpecular);
-            albumCardMat.SetFloat(PropUseCoverRim, _curCoverRim);
-            albumCardMat.SetColor(PropRimColor, _curRimCol);
+            albumCardMat.SetFloat(_idBacklightIntensity, _curBacklight);
+            albumCardMat.SetFloat(_idSpecularIntensity, _curSpecular);
+            albumCardMat.SetFloat(_idUseCoverRim, _curCoverRim);
+            albumCardMat.SetColor(_idRimColor, _curRimCol);
         }
 
         if (lyricSlotMats != null)
@@ -500,18 +625,18 @@ public class SleepMusicThemeController : UdonSharpBehaviour
             {
                 Material m = lyricSlotMats[i];
                 if (m == null) continue;
-                m.SetColor(PropActiveColor, _curActiveCol);
-                m.SetColor(PropIdleColor, _curIdleCol);
-                m.SetColor(PropGlowColor, _curGlowCol);
-                m.SetFloat(PropUseCoverAccent, _curCoverAccent);
+                m.SetColor(_idActiveColor, _curActiveCol);
+                m.SetColor(_idIdleColor, _curIdleCol);
+                m.SetColor(_idGlowColor, _curGlowCol);
+                m.SetFloat(_idUseCoverAccent, _curCoverAccent);
             }
         }
 
         if (metaTextMat != null)
         {
-            metaTextMat.SetColor(PropActiveColor, _curActiveCol);
-            metaTextMat.SetColor(PropIdleColor, _curIdleCol);
-            metaTextMat.SetFloat(PropUseCoverAccent, _curCoverAccent * 0.5f);
+            metaTextMat.SetColor(_idActiveColor, _curActiveCol);
+            metaTextMat.SetColor(_idIdleColor, _curIdleCol);
+            metaTextMat.SetFloat(_idUseCoverAccent, _curCoverAccent * 0.5f);
         }
 
         if (liquidGlassMats != null)
@@ -520,10 +645,10 @@ public class SleepMusicThemeController : UdonSharpBehaviour
             {
                 Material g = liquidGlassMats[i];
                 if (g == null) continue;
-                g.SetColor(PropTintColor, _curGlassTint);
-                g.SetColor(PropBorderColor, _curGlassBorder);
-                g.SetColor(PropHighlightColor, _curGlassHighlight);
-                g.SetFloat(PropUseCoverAccent, _curCoverAccent * 0.65f);
+                g.SetColor(_idTintColor, _curGlassTint);
+                g.SetColor(_idBorderColor, _curGlassBorder);
+                g.SetColor(_idHighlightColor, _curGlassHighlight);
+                g.SetFloat(_idUseCoverAccent, _curCoverAccent * 0.65f);
             }
         }
 
@@ -534,6 +659,32 @@ public class SleepMusicThemeController : UdonSharpBehaviour
                 if (accentImages[i] != null) accentImages[i].color = _curActiveCol;
             }
         }
+    }
+
+    private void PushPerformanceAndAudioLink()
+    {
+        EnsureShaderIds();
+        float perfVal = performanceMode ? 1f : 0f;
+        float audioVal = Mathf.Clamp(audioLinkIntensity, 0f, 1.5f);
+
+        if (ambientBackdropMat != null)
+        {
+            ambientBackdropMat.SetFloat(_idPerformanceMode, perfVal);
+            ambientBackdropMat.SetFloat(_idAudioLinkIntensity, audioVal);
+        }
+        if (albumCardMat != null)
+        {
+            albumCardMat.SetFloat(_idPerformanceMode, perfVal);
+            albumCardMat.SetFloat(_idAudioLinkIntensity, audioVal);
+        }
+        if (lyricSlotMats != null)
+        {
+            for (int i = 0; i < lyricSlotMats.Length; i++)
+            {
+                if (lyricSlotMats[i] != null) lyricSlotMats[i].SetFloat(_idPerformanceMode, perfVal);
+            }
+        }
+        if (metaTextMat != null) metaTextMat.SetFloat(_idPerformanceMode, perfVal);
     }
 
     #endregion
