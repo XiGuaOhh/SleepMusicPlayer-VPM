@@ -1,4 +1,5 @@
 using System.Text;
+using TMPro;
 using UdonSharp;
 using UnityEngine;
 using UnityEngine.Serialization;
@@ -22,6 +23,7 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
 
     private const string LogPrefix = "[眠境音乐]";
     private const string PropMainTex = "_MainTex";
+    private const string PropPrevMainTex = "_PrevMainTex";
     private const string PropHasCover = "_HasCover";
     private const string PropFlipFade = "_FlipFade";
     private const string PropStartX = "_StartX";
@@ -30,6 +32,12 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     private const string PropCurveAngle = "_CurveAngle";
     private const string PropStageWidth = "_StageWidth";
     private const string PropMeshRect = "_MeshRect";
+    private const string PropBlurSoftness = "_BlurSoftness";
+    private const string PropIsActive = "_IsActive";
+    private const string PropFadeTopY = "_FadeTopY";
+    private const string PropFadeBottomY = "_FadeBottomY";
+    private const string PropFadeRange = "_FadeRange";
+    private const string PropVinylSpin = "_VinylSpin";
 
     private const string KeySongName = "\"song_name\"";
     private const string KeyTitle = "\"title\"";
@@ -58,8 +66,7 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     private const float PollIntervalSec = 0.15f;
     private const float CoverFadeSpeed = 2.2f;
     private const float LineFlipSpeed = 9.0f;
-    private const float ScrollTransitionDuration = 0.38f;
-    private const float ScrollTravelPx = 88f;
+    private const float ScrollTransitionDuration = 0.48f;
     private const float TransMatchWindowSec = 0.65f;
 
     #endregion
@@ -144,6 +151,7 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     public GameObject musicStageRoot;
     public Material bc1DecodeMaterial;
     public RenderTexture coverRenderTarget;
+    public RenderTexture prevCoverRenderTarget;
     public Material ambientBackdropMat;
     public Material albumCardMat;
 
@@ -200,6 +208,28 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     [Tooltip("平面封面 RawImage（弯曲时自动隐藏并切换为细分网格）")]
     public RawImage flatCoverImage;
 
+    [Header("Apple Music TMP 歌词与主题增强")]
+    public SleepMusicThemeController themeController;
+    public TMP_Text songTitleTMP;
+    public TMP_Text songArtistTMP;
+    public TMP_Text statusBadgeTMP;
+    public TMP_Text activeTranslationTMP;
+    public TMP_Text interludeDotsTMP;
+    public TMP_Text[] lyricLineTMPs;
+    public Material[] lyricSlotMats;
+    public Material metaTmpMat;
+    public Material tmpDefaultFallbackMat;
+
+    [Tooltip("暂停时封面卡片缩放比例")]
+    [Range(0.75f, 1.0f)]
+    public float coverPausedScale = 0.90f;
+
+    [Tooltip("封面播放/暂停缩放动画速度")]
+    public float coverScaleSpeed = 7.5f;
+
+    [Tooltip("无封面/纯音乐黑胶旋转角速度 (rad/s)")]
+    public float vinylSpinSpeed = 0.42f;
+
     #endregion
 
     #region 运行时状态
@@ -252,6 +282,7 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     private float _flipProgress = 1f;
     private float _scrollProgress = 1f;
     private float _scrollDirection = -1f;
+    private int _scrollStepDir = 1;
     private float _nextSyncCheck;
 
     // 预缓存 5 行歌词与翻译的基准布局坐标与透明度（用于平滑滚动插值，零每帧分配）
@@ -259,6 +290,9 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     private RectTransform[] _lineRects;
     private float[] _lineBaseY;
     private float[] _lineBaseAlpha;
+    private float[] _lineBaseFont;
+    private float[] _lineBaseScale;
+    private float[] _lineBaseBlur;
     private RectTransform _transRect;
     private float _transBaseY;
     private float _transBaseAlpha;
@@ -268,6 +302,21 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     private float _leftColumnBaseX = -460f;
     private bool _isInstrumentalMode;
     private float _lastLocalTime = -1f;
+
+    // Apple Music 动效与离线预览状态
+    private float _coverScaleCurrent = 1f;
+    private Vector2 _curvedCoverBasePos;
+    private Vector2 _curvedCoverBaseSize;
+    private bool _isCurvedModeActive;
+    private float _vinylSpinAngle;
+    private float _interludeAlpha;
+    private bool _previewModeActive;
+    private float _previewTimeSec;
+    private float _previewDuration = 24f;
+    private bool _previewPlaying = true;
+    private float _fadeTopY = 480f;
+    private float _fadeBottomY = -480f;
+    private float _fadeRange = 140f;
 
     // JSON 解析临时缓冲
     private float[] _parseTimes;
@@ -287,11 +336,12 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     private void Start()
     {
         if (danmakuOverlay == null) danmakuOverlay = GetComponentInChildren<SleepDanmakuOverlay>(true);
+        if (themeController == null) themeController = GetComponentInChildren<SleepMusicThemeController>(true);
         ApplyResponsiveLayout();
-        if (musicStageRoot != null) musicStageRoot.SetActive(false);
+        if (!_previewModeActive && musicStageRoot != null) musicStageRoot.SetActive(false);
         if (controlBarRoot != null && (hideControlBar || stageOnlyMode)) controlBarRoot.SetActive(false);
-        SetCoverBlend(0f);
-        RestoreFixedPrefixIfEmpty();
+        if (!_previewModeActive) SetCoverBlend(0f);
+        if (!_previewModeActive) RestoreFixedPrefixIfEmpty();
     }
 
     // 获取当前舞台画布的逻辑宽高（兼容 16:9 / 21:9 / 32:9 / 4:3 等任意比例屏幕）
@@ -396,6 +446,19 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             songTitleText.resizeTextMaxSize = titleFont;
             songTitleText.resizeTextMinSize = Mathf.Max(14, titleFont / 2);
         }
+        if (songTitleTMP != null)
+        {
+            RectTransform rt = songTitleTMP.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = new Vector2(leftColW * 0.96f, titleH);
+            rt.anchoredPosition = new Vector2(leftCenterX, titleY);
+            songTitleTMP.fontSize = titleFont;
+            songTitleTMP.enableAutoSizing = true;
+            songTitleTMP.fontSizeMax = titleFont;
+            songTitleTMP.fontSizeMin = Mathf.Max(14, titleFont / 2);
+        }
 
         float artistH = Mathf.Clamp(48f * hScale * s, 28f, 76f);
         float artistY = titleY - (titleH * 0.5f + artistH * 0.55f);
@@ -413,6 +476,19 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             songArtistText.resizeTextMaxSize = artistFont;
             songArtistText.resizeTextMinSize = Mathf.Max(12, artistFont / 2);
         }
+        if (songArtistTMP != null)
+        {
+            RectTransform rt = songArtistTMP.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = new Vector2(leftColW * 0.96f, artistH);
+            rt.anchoredPosition = new Vector2(leftCenterX, artistY);
+            songArtistTMP.fontSize = artistFont;
+            songArtistTMP.enableAutoSizing = true;
+            songArtistTMP.fontSizeMax = artistFont;
+            songArtistTMP.fontSizeMin = Mathf.Max(12, artistFont / 2);
+        }
 
         float statusH = Mathf.Clamp(40f * hScale * s, 24f, 64f);
         float statusY = artistY - (artistH * 0.5f + statusH * 0.65f);
@@ -429,6 +505,19 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             statusBadgeText.resizeTextForBestFit = true;
             statusBadgeText.resizeTextMaxSize = statusFont;
             statusBadgeText.resizeTextMinSize = Mathf.Max(12, statusFont / 2);
+        }
+        if (statusBadgeTMP != null)
+        {
+            RectTransform rt = statusBadgeTMP.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.sizeDelta = new Vector2(leftColW * 0.96f, statusH);
+            rt.anchoredPosition = new Vector2(leftCenterX, statusY);
+            statusBadgeTMP.fontSize = statusFont;
+            statusBadgeTMP.enableAutoSizing = true;
+            statusBadgeTMP.fontSizeMax = statusFont;
+            statusBadgeTMP.fontSizeMin = Mathf.Max(12, statusFont / 2);
         }
 
         // 3) 垂直分割线
@@ -463,18 +552,70 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
                 RectTransform rt = t.rectTransform;
                 rt.anchorMin = new Vector2(0.5f, 0.5f);
                 rt.anchorMax = new Vector2(0.5f, 0.5f);
-                rt.pivot = new Vector2(0.5f, 0.5f);
+                rt.pivot = new Vector2(0f, 0.5f);
 
-                int fSize = i == 2 ? activeFont : ((i == 1 || i == 3) ? nearFont : farFont);
-                float lineH = Mathf.Clamp(fSize * 1.55f, 44f, rowStep * 1.2f);
+                float baseScale = i == 2 ? 1.0f : ((i == 1 || i == 3) ? 0.72f : 0.56f);
+                float lineH = Mathf.Clamp(activeFont * 1.55f, 44f, rowStep * 1.35f);
                 float yPos = i < lineOffsets.Length ? (activeY + lineOffsets[i]) : (activeY - rowStep * 2.2f);
 
                 rt.sizeDelta = new Vector2(rightColW, lineH);
-                rt.anchoredPosition = new Vector2(rightCenterX, yPos);
-                t.fontSize = fSize;
+                rt.anchoredPosition = new Vector2(rightLeft, yPos);
+                rt.localScale = new Vector3(baseScale, baseScale, 1f);
+                t.fontSize = activeFont;
                 t.resizeTextForBestFit = true;
-                t.resizeTextMaxSize = fSize;
-                t.resizeTextMinSize = Mathf.Max(14, fSize / 2);
+                t.resizeTextMaxSize = activeFont;
+                t.resizeTextMinSize = Mathf.Max(14, activeFont / 2);
+            }
+        }
+
+        if (lyricLineTMPs != null)
+        {
+            for (int i = 0; i < lyricLineTMPs.Length; i++)
+            {
+                TMP_Text t = lyricLineTMPs[i];
+                if (t == null) continue;
+                RectTransform rt = t.GetComponent<RectTransform>();
+                rt.anchorMin = new Vector2(0.5f, 0.5f);
+                rt.anchorMax = new Vector2(0.5f, 0.5f);
+                rt.pivot = new Vector2(0f, 0.5f);
+
+                float baseScale = i == 2 ? 1.0f : ((i == 1 || i == 3) ? 0.72f : 0.56f);
+                float lineH = Mathf.Clamp(activeFont * 1.55f, 44f, rowStep * 1.35f);
+                float yPos = i < lineOffsets.Length ? (activeY + lineOffsets[i]) : (activeY - rowStep * 2.2f);
+
+                rt.sizeDelta = new Vector2(rightColW, lineH);
+                rt.anchoredPosition = new Vector2(rightLeft, yPos);
+                rt.localScale = new Vector3(baseScale, baseScale, 1f);
+                t.fontSize = activeFont;
+                t.enableAutoSizing = true;
+                t.fontSizeMax = activeFont;
+                t.fontSizeMin = Mathf.Max(16, activeFont / 2);
+            }
+        }
+
+        if (interludeDotsTMP != null)
+        {
+            RectTransform rt = interludeDotsTMP.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0f, 0.5f);
+            rt.sizeDelta = new Vector2(rightColW, Mathf.Clamp(activeFont * 1.4f, 44f, rowStep * 1.1f));
+            rt.anchoredPosition = new Vector2(rightLeft, activeY + rowStep * 0.55f);
+            interludeDotsTMP.fontSize = Mathf.RoundToInt(activeFont * 0.85f);
+        }
+
+        _fadeTopY = H * 0.455f;
+        _fadeBottomY = -H * 0.455f;
+        _fadeRange = Mathf.Clamp(H * 0.14f, 70f, 190f);
+        if (lyricSlotMats != null)
+        {
+            for (int i = 0; i < lyricSlotMats.Length; i++)
+            {
+                Material sm = lyricSlotMats[i];
+                if (sm == null) continue;
+                sm.SetFloat(PropFadeTopY, _fadeTopY);
+                sm.SetFloat(PropFadeBottomY, _fadeBottomY);
+                sm.SetFloat(PropFadeRange, _fadeRange);
             }
         }
 
@@ -484,13 +625,27 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             RectTransform rt = activeTranslationText.rectTransform;
             rt.anchorMin = new Vector2(0.5f, 0.5f);
             rt.anchorMax = new Vector2(0.5f, 0.5f);
-            rt.pivot = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0f, 0.5f);
             rt.sizeDelta = new Vector2(rightColW, Mathf.Clamp(transFont * 1.55f, 36f, rowStep * 0.85f));
-            rt.anchoredPosition = new Vector2(rightCenterX, activeY - rowStep * 0.66f);
+            rt.anchoredPosition = new Vector2(rightLeft, activeY - rowStep * 0.66f);
             activeTranslationText.fontSize = transFont;
             activeTranslationText.resizeTextForBestFit = true;
             activeTranslationText.resizeTextMaxSize = transFont;
             activeTranslationText.resizeTextMinSize = Mathf.Max(12, transFont / 2);
+        }
+        if (activeTranslationTMP != null)
+        {
+            int transFont = Mathf.RoundToInt(Mathf.Clamp(32f * hScale * s, 16f, 58f));
+            RectTransform rt = activeTranslationTMP.GetComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0f, 0.5f);
+            rt.sizeDelta = new Vector2(rightColW, Mathf.Clamp(transFont * 1.55f, 36f, rowStep * 0.85f));
+            rt.anchoredPosition = new Vector2(rightLeft, activeY - rowStep * 0.66f);
+            activeTranslationTMP.fontSize = transFont;
+            activeTranslationTMP.enableAutoSizing = true;
+            activeTranslationTMP.fontSizeMax = transFont;
+            activeTranslationTMP.fontSizeMin = Mathf.Max(12, transFont / 2);
         }
 
         _leftColumnBaseX = leftCenterX;
@@ -512,6 +667,18 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             {
                 _activeExactWidth = Mathf.Clamp(prefW, 40f, art.rect.width);
                 activeLyricGpuMat.SetFloat(PropTextWidth, _activeExactWidth);
+            }
+        }
+        else if (lyricLineTMPs != null && lyricLineTMPs.Length > 2 && lyricLineTMPs[2] != null)
+        {
+            RectTransform art = lyricLineTMPs[2].GetComponent<RectTransform>();
+            float startX = art.anchoredPosition.x - art.rect.width * art.pivot.x;
+            float estW = EstimateLinePixelWidthScaled(lyricLineTMPs[2].text, lyricLineTMPs[2].fontSize);
+            if (estW > 20f) _activeExactWidth = Mathf.Clamp(estW, 40f, art.rect.width);
+            if (lyricSlotMats != null && lyricSlotMats.Length > 2 && lyricSlotMats[2] != null)
+            {
+                lyricSlotMats[2].SetFloat(PropStartX, startX);
+                lyricSlotMats[2].SetFloat(PropTextWidth, _activeExactWidth);
             }
         }
 
@@ -543,7 +710,14 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
                 curvedBackdropRenderer.sortingOrder = canvasOrder - 2;
                 curvedBackdropRenderer.gameObject.SetActive(useMeshBg);
             }
-            if (flatBackdropImage != null) flatBackdropImage.enabled = !useMeshBg;
+            if (flatBackdropImage != null)
+            {
+                if (themeController != null && themeController.ambientCurrRT != null)
+                {
+                    flatBackdropImage.texture = themeController.ambientCurrRT;
+                }
+                flatBackdropImage.enabled = !useMeshBg;
+            }
         }
 
         if (albumCardMat != null)
@@ -551,12 +725,16 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             albumCardMat.renderQueue = 2999;
             albumCardMat.SetFloat(PropCurveAngle, rad);
             albumCardMat.SetFloat(PropStageWidth, W);
-            bool useMeshCover = isCurved && curvedCoverRenderer != null && coverCardRect != null;
-            if (useMeshCover)
+            _isCurvedModeActive = isCurved && curvedCoverRenderer != null && coverCardRect != null;
+            if (_isCurvedModeActive)
             {
-                Vector2 cp = coverCardRect.anchoredPosition;
-                Vector2 cs = coverCardRect.sizeDelta;
-                albumCardMat.SetVector(PropMeshRect, new Vector4(cp.x, cp.y, cs.x, cs.y));
+                _curvedCoverBasePos = coverCardRect.anchoredPosition;
+                _curvedCoverBaseSize = coverCardRect.sizeDelta;
+                albumCardMat.SetVector(PropMeshRect, new Vector4(
+                    _curvedCoverBasePos.x,
+                    _curvedCoverBasePos.y,
+                    _curvedCoverBaseSize.x * _coverScaleCurrent,
+                    _curvedCoverBaseSize.y * _coverScaleCurrent));
             }
             else
             {
@@ -564,10 +742,15 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             }
             if (curvedCoverRenderer != null)
             {
+                curvedCoverRenderer.transform.localScale = Vector3.one;
                 curvedCoverRenderer.sortingOrder = canvasOrder - 1;
-                curvedCoverRenderer.gameObject.SetActive(useMeshCover);
+                curvedCoverRenderer.gameObject.SetActive(_isCurvedModeActive);
             }
-            if (flatCoverImage != null) flatCoverImage.enabled = !useMeshCover;
+            if (flatCoverImage != null)
+            {
+                if (coverRenderTarget != null) flatCoverImage.texture = coverRenderTarget;
+                flatCoverImage.enabled = !_isCurvedModeActive;
+            }
         }
 
         if (activeLyricGpuMat != null)
@@ -575,6 +758,42 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             activeLyricGpuMat.renderQueue = 3002;
             activeLyricGpuMat.SetFloat(PropCurveAngle, rad);
             activeLyricGpuMat.SetFloat(PropStageWidth, W);
+        }
+
+        if (lyricSlotMats != null)
+        {
+            for (int i = 0; i < lyricSlotMats.Length; i++)
+            {
+                if (lyricSlotMats[i] == null) continue;
+                lyricSlotMats[i].renderQueue = 3002;
+                lyricSlotMats[i].SetFloat(PropCurveAngle, rad);
+                lyricSlotMats[i].SetFloat(PropStageWidth, W);
+            }
+        }
+
+        if (metaTmpMat != null)
+        {
+            metaTmpMat.renderQueue = 3002;
+            metaTmpMat.SetFloat(PropCurveAngle, rad);
+            metaTmpMat.SetFloat(PropStageWidth, W);
+        }
+
+        if (tmpDefaultFallbackMat != null)
+        {
+            tmpDefaultFallbackMat.renderQueue = 3002;
+            tmpDefaultFallbackMat.SetFloat(PropCurveAngle, rad);
+            tmpDefaultFallbackMat.SetFloat(PropStageWidth, W);
+        }
+
+        if (themeController != null && themeController.liquidGlassMats != null)
+        {
+            for (int i = 0; i < themeController.liquidGlassMats.Length; i++)
+            {
+                Material gm = themeController.liquidGlassMats[i];
+                if (gm == null) continue;
+                gm.SetFloat(PropCurveAngle, rad);
+                gm.SetFloat(PropStageWidth, W);
+            }
         }
 
         if (curvedTextMat != null)
@@ -617,22 +836,48 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
         if (_layoutCached) return;
         _layoutCached = true;
 
-        if (lyricLineTexts != null && lyricLineTexts.Length > 0)
+        int lineSlotCount = 0;
+        if (lyricLineTexts != null && lyricLineTexts.Length > 0) lineSlotCount = lyricLineTexts.Length;
+        if (lyricLineTMPs != null && lyricLineTMPs.Length > lineSlotCount) lineSlotCount = lyricLineTMPs.Length;
+
+        if (lineSlotCount > 0)
         {
-            int n = lyricLineTexts.Length;
-            _lineRects = new RectTransform[n];
-            _lineBaseY = new float[n];
-            _lineBaseAlpha = new float[n];
-            for (int i = 0; i < n; i++)
+            _lineRects = new RectTransform[lineSlotCount];
+            _lineBaseY = new float[lineSlotCount];
+            _lineBaseAlpha = new float[lineSlotCount];
+            _lineBaseFont = new float[lineSlotCount];
+            _lineBaseScale = new float[lineSlotCount];
+            _lineBaseBlur = new float[lineSlotCount];
+            for (int i = 0; i < lineSlotCount; i++)
             {
-                if (lyricLineTexts[i] == null) continue;
-                _lineRects[i] = lyricLineTexts[i].rectTransform;
-                _lineBaseY[i] = _lineRects[i].anchoredPosition.y;
-                _lineBaseAlpha[i] = lyricLineTexts[i].color.a;
+                TMP_Text tmp = (lyricLineTMPs != null && i < lyricLineTMPs.Length) ? lyricLineTMPs[i] : null;
+                Text leg = (lyricLineTexts != null && i < lyricLineTexts.Length) ? lyricLineTexts[i] : null;
+                _lineBaseScale[i] = i == 2 ? 1.0f : ((i == 1 || i == 3) ? 0.72f : 0.56f);
+                _lineBaseBlur[i] = i == 2 ? 0.0f : ((i == 1 || i == 3) ? 0.20f : 0.38f);
+                if (tmp != null)
+                {
+                    _lineRects[i] = tmp.GetComponent<RectTransform>();
+                    _lineBaseY[i] = _lineRects[i].anchoredPosition.y;
+                    _lineBaseAlpha[i] = tmp.color.a;
+                    _lineBaseFont[i] = tmp.fontSize > 1f ? tmp.fontSize : 58f;
+                }
+                else if (leg != null)
+                {
+                    _lineRects[i] = leg.rectTransform;
+                    _lineBaseY[i] = _lineRects[i].anchoredPosition.y;
+                    _lineBaseAlpha[i] = leg.color.a;
+                    _lineBaseFont[i] = leg.fontSize > 1 ? leg.fontSize : 58f;
+                }
             }
         }
 
-        if (activeTranslationText != null)
+        if (activeTranslationTMP != null)
+        {
+            _transRect = activeTranslationTMP.GetComponent<RectTransform>();
+            _transBaseY = _transRect.anchoredPosition.y;
+            _transBaseAlpha = activeTranslationTMP.color.a;
+        }
+        else if (activeTranslationText != null)
         {
             _transRect = activeTranslationText.rectTransform;
             _transBaseY = _transRect.anchoredPosition.y;
@@ -655,6 +900,7 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             }
         }
         if (coverCardRect != null) _leftColumnBaseX = coverCardRect.anchoredPosition.x;
+        else if (songTitleTMP != null) _leftColumnBaseX = songTitleTMP.GetComponent<RectTransform>().anchoredPosition.x;
         else if (songTitleText != null) _leftColumnBaseX = songTitleText.rectTransform.anchoredPosition.x;
     }
 
@@ -689,6 +935,27 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             p.x = targetX;
             statusBadgeText.rectTransform.anchoredPosition = p;
         }
+        if (songTitleTMP != null)
+        {
+            RectTransform rt = songTitleTMP.GetComponent<RectTransform>();
+            Vector2 p = rt.anchoredPosition;
+            p.x = targetX;
+            rt.anchoredPosition = p;
+        }
+        if (songArtistTMP != null)
+        {
+            RectTransform rt = songArtistTMP.GetComponent<RectTransform>();
+            Vector2 p = rt.anchoredPosition;
+            p.x = targetX;
+            rt.anchoredPosition = p;
+        }
+        if (statusBadgeTMP != null)
+        {
+            RectTransform rt = statusBadgeTMP.GetComponent<RectTransform>();
+            Vector2 p = rt.anchoredPosition;
+            p.x = targetX;
+            rt.anchoredPosition = p;
+        }
         if (centerDividerObject != null) centerDividerObject.SetActive(!instrumental);
 
         if (lyricLineTexts != null)
@@ -698,7 +965,16 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
                 if (lyricLineTexts[i] != null) lyricLineTexts[i].gameObject.SetActive(!instrumental);
             }
         }
+        if (lyricLineTMPs != null)
+        {
+            for (int i = 0; i < lyricLineTMPs.Length; i++)
+            {
+                if (lyricLineTMPs[i] != null) lyricLineTMPs[i].gameObject.SetActive(!instrumental);
+            }
+        }
         if (activeTranslationText != null) activeTranslationText.gameObject.SetActive(!instrumental);
+        if (activeTranslationTMP != null) activeTranslationTMP.gameObject.SetActive(!instrumental);
+        if (interludeDotsTMP != null && instrumental) interludeDotsTMP.gameObject.SetActive(false);
         ApplyScreenCurvature();
     }
 
@@ -706,27 +982,64 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     {
         UpdateInputVisibility();
 
-        // 定时检测播放器链接变化
-        if (Time.time >= _nextSyncCheck)
+        // 定时检测播放器链接变化（离线预览模式下跳过真实播放器轮询以免被清空）
+        if (!_previewModeActive && Time.time >= _nextSyncCheck)
         {
             _nextSyncCheck = Time.time + PollIntervalSec;
             PollPlayerState();
         }
 
-        // 平滑淡入 GPU 封面与氛围背景
+        // 平滑淡入/淡出 GPU 封面与氛围背景
         float targetCover = _hasCover ? 1f : 0f;
         if (Mathf.Abs(_coverBlend - targetCover) > 0.002f)
         {
             _coverBlend = Mathf.MoveTowards(_coverBlend, targetCover, Time.deltaTime * CoverFadeSpeed);
-            SetCoverBlend(_coverBlend);
+            if (_hasCover && _coverBlend >= 0.995f)
+            {
+                _coverBlend = 1f;
+                SetCoverBlend(1f);
+            }
+            else if (!_hasCover && _coverBlend <= 0.003f)
+            {
+                _coverBlend = 0f;
+                SetCoverBlend(0f);
+                if (themeController != null) themeController.ClearCover();
+            }
+            else
+            {
+                float ease = _coverBlend * _coverBlend * (3f - 2f * _coverBlend);
+                SetCoverBlend(ease);
+            }
         }
 
-        // 严格跟随当前玩家本地播放位置与播放状态（支持任意底层播放器、中途进图、拖动进度条、暂停与缓冲提示）
-        if (_hasMusicLyrics && HasAnyPlayerBound() && musicStageRoot != null && musicStageRoot.activeSelf)
+        bool visualPlaying = true;
+        bool visualPaused = false;
+
+        if (_previewModeActive && musicStageRoot != null && musicStageRoot.activeSelf)
         {
+            if (_previewPlaying)
+            {
+                _previewTimeSec += Time.deltaTime;
+                if (_previewDuration > 1f && _previewTimeSec > _previewDuration)
+                {
+                    _previewTimeSec = 0f;
+                    _currentLineIdx = -2;
+                }
+            }
+            visualPlaying = _previewPlaying;
+            visualPaused = !_previewPlaying;
+            _lastLocalTime = _previewTimeSec;
+            UpdateLyrics(_previewTimeSec);
+            UpdateLineFlipAnimation();
+        }
+        else if (_hasMusicLyrics && HasAnyPlayerBound() && musicStageRoot != null && musicStageRoot.activeSelf)
+        {
+            // 严格跟随当前玩家本地播放位置与播放状态（支持任意底层播放器、中途进图、拖动进度条、暂停与缓冲提示）
             bool playing = IsAnyPlayerPlaying();
             bool loading = IsAnyPlayerLoading();
             bool paused = IsAnyPlayerPaused();
+            visualPlaying = playing && !paused;
+            visualPaused = paused;
 
             if (loading && !playing)
             {
@@ -751,10 +1064,50 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             }
         }
 
+        UpdateCoverMotionAndVinyl(visualPlaying, visualPaused);
+
         // 视频弹幕实时同步（不依赖 musicStageRoot 显隐，透明覆盖于任意播放器屏幕之上）
-        if (danmakuOverlay != null && danmakuOverlay.HasDanmaku && HasAnyPlayerBound())
+        if (!_previewModeActive && danmakuOverlay != null && danmakuOverlay.HasDanmaku && HasAnyPlayerBound())
         {
             danmakuOverlay.SyncPlayback(GetPlaybackTime(), IsAnyPlayerPlaying(), IsAnyPlayerPaused());
+        }
+    }
+
+    // Apple Music 封面播放/暂停原地弹性缩放、旋转黑胶唱片与主题动态状态反馈
+    private void UpdateCoverMotionAndVinyl(bool playing, bool paused)
+    {
+        if (musicStageRoot != null && musicStageRoot.activeSelf)
+        {
+            float targetScale = paused ? coverPausedScale : 1.0f;
+            if (Mathf.Abs(_coverScaleCurrent - targetScale) > 0.0005f)
+            {
+                _coverScaleCurrent = Mathf.Lerp(_coverScaleCurrent, targetScale, Mathf.Clamp01(Time.deltaTime * coverScaleSpeed));
+                if (Mathf.Abs(_coverScaleCurrent - targetScale) <= 0.0015f) _coverScaleCurrent = targetScale;
+
+                if (_isCurvedModeActive && albumCardMat != null)
+                {
+                    albumCardMat.SetVector(PropMeshRect, new Vector4(
+                        _curvedCoverBasePos.x,
+                        _curvedCoverBasePos.y,
+                        _curvedCoverBaseSize.x * _coverScaleCurrent,
+                        _curvedCoverBaseSize.y * _coverScaleCurrent));
+                }
+            }
+
+            if (coverCardRect != null) coverCardRect.localScale = new Vector3(_coverScaleCurrent, _coverScaleCurrent, 1f);
+            if (curvedCoverRenderer != null) curvedCoverRenderer.transform.localScale = Vector3.one;
+
+            if ((!_hasCover || _isInstrumentalMode) && playing && !paused)
+            {
+                _vinylSpinAngle += Time.deltaTime * vinylSpinSpeed;
+                if (_vinylSpinAngle > 6.2831853f) _vinylSpinAngle -= 6.2831853f;
+                if (albumCardMat != null) albumCardMat.SetFloat(PropVinylSpin, _vinylSpinAngle);
+            }
+        }
+
+        if (themeController != null)
+        {
+            themeController.SetPlaybackVisualState(playing && !paused, _isInstrumentalMode);
         }
     }
 
@@ -794,13 +1147,19 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
         if (string.IsNullOrEmpty(varName)) return null;
         if (Utilities.IsValid(playerController))
         {
-            object v = playerController.GetProgramVariable(varName);
-            if (v != null) return v;
+            if (playerController.GetProgramVariableType(varName) != null)
+            {
+                object v = playerController.GetProgramVariable(varName);
+                if (v != null) return v;
+            }
         }
         if (Utilities.IsValid(rawUdonPlayer))
         {
-            object v = rawUdonPlayer.GetProgramVariable(varName);
-            if (v != null) return v;
+            if (rawUdonPlayer.GetProgramVariableType(varName) != null)
+            {
+                object v = rawUdonPlayer.GetProgramVariable(varName);
+                if (v != null) return v;
+            }
         }
         return null;
     }
@@ -977,7 +1336,7 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     private void UpdateInputVisibility()
     {
         if (stageOnlyMode || urlInputField == null) return;
-        bool busy = HasAnyPlayerBound() && (IsAnyPlayerLoading() || IsAnyPlayerPlaying() || IsAnyPlayerPaused());
+        bool busy = _previewModeActive || (HasAnyPlayerBound() && (IsAnyPlayerLoading() || IsAnyPlayerPlaying() || IsAnyPlayerPaused()));
         bool focused = urlInputField.isFocused;
 
         if (urlInputTextObject != null)
@@ -1176,8 +1535,11 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
         bool isInstrumental = _lyricCount <= 0 || (_lyricCount == 1 && _lyricTexts[0].Contains("纯音乐"));
         ApplyContentLayoutMode(isInstrumental);
 
-        if (songTitleText != null) songTitleText.text = string.IsNullOrEmpty(_songName) ? "正在播放" : _songName;
+        string titleStr = string.IsNullOrEmpty(_songName) ? "正在播放" : _songName;
+        if (songTitleText != null) songTitleText.text = titleStr;
+        if (songTitleTMP != null) songTitleTMP.text = titleStr;
         if (songArtistText != null) songArtistText.text = _singer;
+        if (songArtistTMP != null) songArtistTMP.text = _singer;
         SetStatus(isInstrumental ? "♪ 静享此刻 · 纯音乐 ♪" : "");
         if (musicStageRoot != null) musicStageRoot.SetActive(true);
 
@@ -1252,13 +1614,26 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             atlas.filterMode = FilterMode.Point;
             atlas.anisoLevel = 0;
             if (!coverRenderTarget.IsCreated()) coverRenderTarget.Create();
+            if ((_hasCover || _coverBlend > 0.003f) && prevCoverRenderTarget != null)
+            {
+                if (!prevCoverRenderTarget.IsCreated()) prevCoverRenderTarget.Create();
+                VRCGraphics.Blit(coverRenderTarget, prevCoverRenderTarget);
+                if (albumCardMat != null) albumCardMat.SetTexture(PropPrevMainTex, prevCoverRenderTarget);
+            }
 
             // 通过自定义 Shader 在 GPU 一次性完成 BC1 解码并自动生成背景 MipMap
             VRCGraphics.Blit(atlas, coverRenderTarget, bc1DecodeMaterial);
             float gpuMs = ElapsedMs(gpuStart);
 
             _hasCover = true;
-            if (ambientBackdropMat != null) ambientBackdropMat.SetTexture(PropMainTex, coverRenderTarget);
+            if (themeController != null)
+            {
+                themeController.OnCoverDecoded(coverRenderTarget);
+            }
+            else if (ambientBackdropMat != null)
+            {
+                ambientBackdropMat.SetTexture(PropMainTex, coverRenderTarget);
+            }
             if (albumCardMat != null) albumCardMat.SetTexture(PropMainTex, coverRenderTarget);
 
             LogInfo("封面成功",
@@ -1300,16 +1675,23 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     // 根据播放进度更新当前句，并计算实时扫光上色进度
     private void UpdateLyrics(float timeSec)
     {
-        if (lyricLineTexts == null || lyricLineTexts.Length < 5) return;
+        bool hasLegacy = lyricLineTexts != null && lyricLineTexts.Length >= 5;
+        bool hasTmp = lyricLineTMPs != null && lyricLineTMPs.Length >= 5;
+        if (!hasLegacy && !hasTmp) return;
 
         if (_lyricCount <= 0)
         {
             for (int k = 0; k < 5; k++)
             {
-                if (lyricLineTexts[k] != null) lyricLineTexts[k].text = k == 2 ? "♪ 静享此刻 · 纯音乐 ♪" : "";
+                string msg = k == 2 ? "♪ 静享此刻 · 纯音乐 ♪" : "";
+                if (hasLegacy && lyricLineTexts[k] != null) lyricLineTexts[k].text = msg;
+                if (hasTmp && lyricLineTMPs[k] != null) lyricLineTMPs[k].text = msg;
             }
             if (activeTranslationText != null) activeTranslationText.text = "";
+            if (activeTranslationTMP != null) activeTranslationTMP.text = "";
             if (activeLyricGpuMat != null) activeLyricGpuMat.SetFloat(PropSweep, 1f);
+            if (lyricSlotMats != null && lyricSlotMats.Length > 2 && lyricSlotMats[2] != null) lyricSlotMats[2].SetFloat(PropSweep, 1f);
+            if (interludeDotsTMP != null) interludeDotsTMP.gameObject.SetActive(false);
             return;
         }
 
@@ -1321,7 +1703,8 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             SwitchLyricLine(idx);
         }
 
-        UpdateKaraokeSweep(idx, effectiveTime);
+        float sweep = UpdateKaraokeSweep(idx, effectiveTime);
+        UpdateInterludeDots(idx, effectiveTime, sweep);
     }
 
     // 二分查找当前时间命中的歌词行索引
@@ -1355,8 +1738,9 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
         int prevIdx = _currentLineIdx;
         _currentLineIdx = idx;
         bool isSequentialStep = prevIdx >= -1 && Mathf.Abs(idx - prevIdx) == 1;
-        _flipProgress = isSequentialStep ? 0.65f : 1f;
+        _flipProgress = 1f;
         _scrollProgress = isSequentialStep ? 0f : 1f;
+        _scrollStepDir = (idx >= prevIdx) ? 1 : -1;
         _scrollDirection = (idx < prevIdx) ? 1f : -1f;
         _lineSweepStartTime = renderStart;
         _lineSweepFinishedLogged = false;
@@ -1366,43 +1750,63 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
         for (int slot = 0; slot < 5; slot++)
         {
             int lineIndex = idx + (slot - 2);
-            if (lyricLineTexts[slot] != null)
+            string lineTxt = (lineIndex >= 0 && lineIndex < _lyricCount) ? _lyricTexts[lineIndex] : "";
+            if (lyricLineTexts != null && slot < lyricLineTexts.Length && lyricLineTexts[slot] != null)
             {
-                lyricLineTexts[slot].text = (lineIndex >= 0 && lineIndex < _lyricCount) ? _lyricTexts[lineIndex] : "";
+                lyricLineTexts[slot].text = lineTxt;
+            }
+            if (lyricLineTMPs != null && slot < lyricLineTMPs.Length && lyricLineTMPs[slot] != null)
+            {
+                lyricLineTMPs[slot].text = lineTxt;
             }
         }
 
-        if (activeTranslationText != null)
-        {
-            activeTranslationText.text = FindMatchingTranslation(idx);
-        }
+        string transTxt = FindMatchingTranslation(idx);
+        if (activeTranslationText != null) activeTranslationText.text = transTxt;
+        if (activeTranslationTMP != null) activeTranslationTMP.text = transTxt;
 
         float renderMs = ElapsedMs(renderStart);
 
         // 根据本句在 Canvas 内的真实左边界与精确渲染宽度更新 GPU 上色参数
         float colorStart = Time.realtimeSinceStartup;
         BuildActiveLineWordLayout(idx, currentLine);
-        if (activeLyricGpuMat != null)
+        float startX = -162f;
+        float exactW = EstimateLinePixelWidth(currentLine);
+
+        if (lyricLineTMPs != null && lyricLineTMPs.Length > 2 && lyricLineTMPs[2] != null)
+        {
+            TMP_Text activeTmp = lyricLineTMPs[2];
+            RectTransform art = activeTmp.GetComponent<RectTransform>();
+            if (art != null) startX = art.anchoredPosition.x - art.rect.width * art.pivot.x;
+            float estW = EstimateLinePixelWidthScaled(currentLine, activeTmp.fontSize);
+            if (estW > 20f) exactW = Mathf.Clamp(estW, 40f, art != null ? art.rect.width : 860f);
+        }
+        else if (lyricLineTexts != null && lyricLineTexts.Length > 2 && lyricLineTexts[2] != null)
         {
             Text activeTxt = lyricLineTexts[2];
-            float startX = -162f;
-            float exactW = EstimateLinePixelWidth(currentLine);
-            if (activeTxt != null)
-            {
-                RectTransform art = activeTxt.rectTransform;
-                if (art != null) startX = art.anchoredPosition.x - art.rect.width * art.pivot.x;
-                float prefW = activeTxt.preferredWidth;
-                if (prefW > 20f) exactW = Mathf.Clamp(prefW, 40f, art != null ? art.rect.width : 860f);
-            }
-            _activeExactWidth = exactW;
-            activeLyricGpuMat.SetFloat(PropFlipFade, 0.65f);
+            RectTransform art = activeTxt.rectTransform;
+            if (art != null) startX = art.anchoredPosition.x - art.rect.width * art.pivot.x;
+            float prefW = activeTxt.preferredWidth;
+            if (prefW > 20f) exactW = Mathf.Clamp(prefW, 40f, art != null ? art.rect.width : 860f);
+        }
+
+        _activeExactWidth = exactW;
+        if (activeLyricGpuMat != null)
+        {
+            activeLyricGpuMat.SetFloat(PropFlipFade, 1.0f);
             activeLyricGpuMat.SetFloat(PropStartX, startX);
             activeLyricGpuMat.SetFloat(PropTextWidth, exactW);
+        }
+        if (lyricSlotMats != null && lyricSlotMats.Length > 2 && lyricSlotMats[2] != null)
+        {
+            lyricSlotMats[2].SetFloat(PropFlipFade, 1.0f);
+            lyricSlotMats[2].SetFloat(PropStartX, startX);
+            lyricSlotMats[2].SetFloat(PropTextWidth, exactW);
         }
         ApplyScrollAnimationFrame();
         float colorMs = ElapsedMs(colorStart);
 
-        if (idx >= 0 && !string.IsNullOrEmpty(currentLine))
+        if (enableVrcDebugLog && !_previewModeActive && idx >= 0 && !string.IsNullOrEmpty(currentLine))
         {
             float vocalSpan = ComputeVocalSpan(idx);
             LogInfo("歌词渲染",
@@ -1454,11 +1858,9 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
         _activeWordCount = wCount;
     }
 
-    // 更新当前句的逐字金色扫光进度（优先按真逐字时间轴卡点，无逐字数据时平滑拟真）
-    private void UpdateKaraokeSweep(int idx, float effectiveTime)
+    // 更新当前句的逐字金色扫光进度（句尾平滑延伸至 1.18 让柔晕与上浮无顿挫消散）
+    private float UpdateKaraokeSweep(int idx, float effectiveTime)
     {
-        if (activeLyricGpuMat == null) return;
-
         float sweep = 0f;
         if (idx >= 0 && idx < _lyricCount)
         {
@@ -1466,14 +1868,20 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             if (_activeWordCount > 0 && idx < _wordStartIdx.Length)
             {
                 sweep = EvaluateWordSweep(idx, relSec);
+                if (sweep >= 0.999f)
+                {
+                    int wEndIdx = _wordStartIdx[idx] + _activeWordCount - 1;
+                    float endRel = _wordOffsets[wEndIdx] + _wordDurs[wEndIdx];
+                    sweep = 1.0f + Mathf.Clamp01((relSec - endRel) / 0.36f) * 0.18f;
+                }
             }
             else
             {
                 float vocalSpan = ComputeVocalSpan(idx);
-                sweep = Mathf.Clamp01(relSec / vocalSpan);
+                sweep = Mathf.Clamp(relSec / vocalSpan, 0f, 1.18f);
             }
 
-            if (sweep >= 0.999f && !_lineSweepFinishedLogged)
+            if (enableVrcDebugLog && !_previewModeActive && sweep >= 0.999f && !_lineSweepFinishedLogged)
             {
                 _lineSweepFinishedLogged = true;
                 float actualSec = Time.realtimeSinceStartup - _lineSweepStartTime;
@@ -1481,7 +1889,50 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
             }
         }
 
-        activeLyricGpuMat.SetFloat(PropSweep, sweep);
+        if (activeLyricGpuMat != null) activeLyricGpuMat.SetFloat(PropSweep, Mathf.Clamp01(sweep));
+        if (lyricSlotMats != null && lyricSlotMats.Length > 2 && lyricSlotMats[2] != null)
+        {
+            lyricSlotMats[2].SetFloat(PropSweep, sweep);
+        }
+        return sweep;
+    }
+
+    // 前奏与长间奏期间显示呼吸三点（•••），避免空拍画面冷清
+    private void UpdateInterludeDots(int idx, float effectiveTime, float sweep)
+    {
+        if (interludeDotsTMP == null || _isInstrumentalMode || _lyricCount <= 0) return;
+
+        bool showDots = false;
+        if (idx < 0)
+        {
+            if (_lyricTimes[0] - effectiveTime > 0.7f && _lyricTimes[0] > 2.2f) showDots = true;
+        }
+        else if (idx + 1 < _lyricCount)
+        {
+            float gap = _lyricTimes[idx + 1] - _lyricTimes[idx];
+            float remainNext = _lyricTimes[idx + 1] - effectiveTime;
+            if (gap > 3.2f && sweep >= 0.99f && remainNext > 0.7f) showDots = true;
+        }
+        else if (_duration > _lyricTimes[idx] + 4.0f && sweep >= 0.99f)
+        {
+            showDots = true;
+        }
+
+        float targetA = showDots ? 1f : 0f;
+        _interludeAlpha = Mathf.MoveTowards(_interludeAlpha, targetA, Time.deltaTime * 3.5f);
+        bool visible = _interludeAlpha > 0.02f;
+        if (interludeDotsTMP.gameObject.activeSelf != visible) interludeDotsTMP.gameObject.SetActive(visible);
+        if (!visible) return;
+
+        float phase = Time.time * 2.6f;
+        float b0 = 0.35f + 0.65f * (0.5f + 0.5f * Mathf.Sin(phase));
+        float b1 = 0.35f + 0.65f * (0.5f + 0.5f * Mathf.Sin(phase - 1.0f));
+        float b2 = 0.35f + 0.65f * (0.5f + 0.5f * Mathf.Sin(phase - 2.0f));
+        int a0 = Mathf.Clamp(Mathf.RoundToInt(b0 * _interludeAlpha * 255f), 20, 255);
+        int a1 = Mathf.Clamp(Mathf.RoundToInt(b1 * _interludeAlpha * 255f), 20, 255);
+        int a2 = Mathf.Clamp(Mathf.RoundToInt(b2 * _interludeAlpha * 255f), 20, 255);
+
+        interludeDotsTMP.text = "<alpha=#" + a0.ToString("X2") + ">●   <alpha=#" + a1.ToString("X2") + ">●   <alpha=#" + a2.ToString("X2") + ">●";
     }
 
     // 根据 YRC/KRC 逐字时间轴精确计算当前水平扫光坐标（停顿换气时自然停住）
@@ -1513,10 +1964,11 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
         if (_flipProgress < 1f)
         {
             _flipProgress = Mathf.MoveTowards(_flipProgress, 1f, Time.deltaTime * LineFlipSpeed);
-            if (activeLyricGpuMat != null)
+            float ease = _flipProgress * _flipProgress * (3f - 2f * _flipProgress);
+            if (activeLyricGpuMat != null) activeLyricGpuMat.SetFloat(PropFlipFade, ease);
+            if (lyricSlotMats != null && lyricSlotMats.Length > 2 && lyricSlotMats[2] != null)
             {
-                float ease = _flipProgress * _flipProgress * (3f - 2f * _flipProgress);
-                activeLyricGpuMat.SetFloat(PropFlipFade, ease);
+                lyricSlotMats[2].SetFloat(PropFlipFade, ease);
             }
         }
 
@@ -1527,62 +1979,142 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
         }
     }
 
-    // 应用当前帧的 5 行滚动偏移、主/副行弹性缩放与边缘淡入，并实时同步 GPU 扫光左边界
+    // 应用当前帧的 5 行无缝接力滚动（源槽位精准对齐 + 统一左边缘锚点 + 连续缩放/景深/高亮褪色）
     private void ApplyScrollAnimationFrame()
     {
         if (!_layoutCached || _lineRects == null) return;
 
-        // Cubic Ease-Out: 初段利落响应，末段丝滑减速落位
-        float inv = 1f - Mathf.Clamp01(_scrollProgress);
-        float remain = inv * inv * inv;
-        float offsetY = _scrollDirection * ScrollTravelPx * remain;
+        float pNorm = Mathf.Clamp01(_scrollProgress);
+        int count = _lineRects.Length;
 
-        for (int i = 0; i < _lineRects.Length; i++)
+        for (int i = 0; i < count; i++)
         {
             RectTransform rt = _lineRects[i];
             if (rt == null) continue;
 
+            float stagger = i * 0.015f;
+            float u = pNorm >= 0.999f ? 1f : Mathf.Clamp01((pNorm - stagger) / 0.94f);
+            float inv = 1f - u;
+            float remain = inv * inv * inv * inv * inv;
+            float t = 1f - remain;
+
+            int src = i + _scrollStepDir;
+            float startY;
+            float startScale;
+            float startAlpha;
+            float startBlur;
+
+            if (src >= 0 && src < count)
+            {
+                startY = _lineBaseY[src];
+                startScale = _lineBaseScale[src];
+                startAlpha = _lineBaseAlpha[src];
+                startBlur = _lineBaseBlur[src];
+            }
+            else if (src >= count)
+            {
+                float gap = count >= 2 ? Mathf.Abs(_lineBaseY[count - 2] - _lineBaseY[count - 1]) : 110f;
+                startY = _lineBaseY[count - 1] - gap * 0.88f;
+                startScale = 0.45f;
+                startAlpha = 0f;
+                startBlur = 0.42f;
+            }
+            else
+            {
+                float gap = count >= 2 ? Mathf.Abs(_lineBaseY[0] - _lineBaseY[1]) : 110f;
+                startY = _lineBaseY[0] + gap * 0.88f;
+                startScale = 0.45f;
+                startAlpha = 0f;
+                startBlur = 0.42f;
+            }
+
             Vector2 pos = rt.anchoredPosition;
-            pos.y = _lineBaseY[i] + offsetY;
+            pos.y = Mathf.Lerp(startY, _lineBaseY[i], t);
             rt.anchoredPosition = pos;
 
-            // 当前句由 0.88 平滑放大到 1.00，刚唱完上移的上一句由 1.12 平滑回落到 1.00
-            float scale = 1f;
-            if (i == 2) scale = 1f - 0.12f * remain;
-            else if (i == 1 && _scrollDirection < 0f) scale = 1f + 0.12f * remain;
+            float scale = Mathf.Lerp(startScale, _lineBaseScale[i], t);
             rt.localScale = new Vector3(scale, scale, 1f);
 
-            // 新进入底部的第 5 行柔和淡入
-            if (i == 4 && lyricLineTexts[i] != null)
+            float nextA = Mathf.Lerp(startAlpha, _lineBaseAlpha[i], t);
+            if (lyricLineTexts != null && i < lyricLineTexts.Length && lyricLineTexts[i] != null)
             {
                 Color c = lyricLineTexts[i].color;
-                c.a = _lineBaseAlpha[i] * (1f - 0.85f * remain);
+                c.a = nextA;
                 lyricLineTexts[i].color = c;
+            }
+            if (lyricLineTMPs != null && i < lyricLineTMPs.Length && lyricLineTMPs[i] != null)
+            {
+                Color c = lyricLineTMPs[i].color;
+                c.a = nextA;
+                lyricLineTMPs[i].color = c;
+            }
+
+            // 同步更新每行独立材质的光学景深模糊度与平滑褪色（刚唱完的上一句不硬闪回灰白）
+            if (lyricSlotMats != null && i < lyricSlotMats.Length && lyricSlotMats[i] != null)
+            {
+                float blur = Mathf.Lerp(startBlur, _lineBaseBlur[i], t);
+                lyricSlotMats[i].SetFloat(PropBlurSoftness, blur);
+
+                if (i == 2)
+                {
+                    lyricSlotMats[i].SetFloat(PropIsActive, 1f);
+                }
+                else if (i == 1 && _scrollStepDir > 0)
+                {
+                    lyricSlotMats[i].SetFloat(PropIsActive, 1f - t);
+                    lyricSlotMats[i].SetFloat(PropSweep, 1.18f);
+                }
+                else
+                {
+                    lyricSlotMats[i].SetFloat(PropIsActive, 0f);
+                    lyricSlotMats[i].SetFloat(PropSweep, 0f);
+                }
             }
         }
 
         if (_transRect != null)
         {
+            float pTrans = pNorm >= 0.999f ? 1f : Mathf.Clamp01((pNorm - 0.03f) / 0.92f);
+            float invT = 1f - pTrans;
+            float tTrans = 1f - invT * invT * invT * invT * invT;
+            float transGap = count >= 4 ? Mathf.Abs(_lineBaseY[2] - _lineBaseY[3]) * 0.45f : 55f;
+
             Vector2 tpos = _transRect.anchoredPosition;
-            tpos.y = _transBaseY + offsetY * 0.85f;
+            tpos.y = Mathf.Lerp(_transBaseY - transGap * _scrollStepDir, _transBaseY, tTrans);
             _transRect.anchoredPosition = tpos;
 
+            float transA = Mathf.Lerp(_transBaseAlpha * 0.15f, _transBaseAlpha, tTrans);
             if (activeTranslationText != null)
             {
                 Color tc = activeTranslationText.color;
-                tc.a = _transBaseAlpha * (1f - 0.65f * remain);
+                tc.a = transA;
                 activeTranslationText.color = tc;
+            }
+            if (activeTranslationTMP != null)
+            {
+                Color tc = activeTranslationTMP.color;
+                tc.a = transA;
+                activeTranslationTMP.color = tc;
             }
         }
 
         // 缩放动画进行期间同步更新 _StartX 与 _TextWidth，保证逐字扫光全程像素级锁死
-        if (activeLyricGpuMat != null && _lineRects.Length > 2 && _lineRects[2] != null)
+        if (_lineRects.Length > 2 && _lineRects[2] != null)
         {
             RectTransform art = _lineRects[2];
             float s = art.localScale.x;
             float startX = art.anchoredPosition.x - art.rect.width * art.pivot.x * s;
-            activeLyricGpuMat.SetFloat(PropStartX, startX);
-            activeLyricGpuMat.SetFloat(PropTextWidth, Mathf.Max(40f, _activeExactWidth * s));
+            float widthScaled = Mathf.Max(40f, _activeExactWidth * s);
+            if (activeLyricGpuMat != null)
+            {
+                activeLyricGpuMat.SetFloat(PropStartX, startX);
+                activeLyricGpuMat.SetFloat(PropTextWidth, widthScaled);
+            }
+            if (lyricSlotMats != null && lyricSlotMats.Length > 2 && lyricSlotMats[2] != null)
+            {
+                lyricSlotMats[2].SetFloat(PropStartX, startX);
+                lyricSlotMats[2].SetFloat(PropTextWidth, widthScaled);
+            }
         }
     }
 
@@ -1614,6 +2146,21 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
         float px = 0f;
         for (int i = 0; i < text.Length; i++) px += text[i] > 127 ? 56f : 28f;
         return Mathf.Clamp(px, 140f, 2800f);
+    }
+
+    private float EstimateLinePixelWidthScaled(string text, float fontSize)
+    {
+        if (string.IsNullOrEmpty(text)) return 140f;
+        float fs = Mathf.Max(18f, fontSize);
+        float px = 0f;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c > 127) px += fs * 1.01f;
+            else if (c == ' ' || c == ',' || c == '.' || c == '\'' || c == '!') px += fs * 0.30f;
+            else px += fs * 0.54f;
+        }
+        return Mathf.Clamp(px, 120f, 2800f);
     }
 
     private string FindMatchingTranslation(int idx)
@@ -1662,11 +2209,136 @@ public class SleepMusicLyricsController : UdonSharpBehaviour
     {
         if (ambientBackdropMat != null) ambientBackdropMat.SetFloat(PropHasCover, value);
         if (albumCardMat != null) albumCardMat.SetFloat(PropHasCover, value);
+        if (themeController != null) themeController.SetCoverBlend(value);
     }
 
     private void SetStatus(string message)
     {
         if (statusBadgeText != null) statusBadgeText.text = message;
+        if (statusBadgeTMP != null) statusBadgeTMP.text = message;
+    }
+
+    #endregion
+
+    #region 离线视觉预览接口（供预览驱动器与编辑器调用，走真实渲染管线）
+
+    /// <summary>加载离线演示曲目与封面到真实渲染管线。</summary>
+    public void LoadPreviewTrack(string title, string artist, string[] lines, string[] trans, float[] times, Texture coverTex, bool instrumental, float durationSec)
+    {
+        _previewModeActive = true;
+        _previewDuration = Mathf.Max(4f, durationSec);
+        _songName = title != null ? title : "";
+        _singer = artist != null ? artist : "";
+        _duration = _previewDuration;
+
+        if (lines != null && times != null)
+        {
+            int n = Mathf.Min(lines.Length, times.Length);
+            _lyricCount = n;
+            _lyricTexts = new string[n];
+            _lyricTimes = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                _lyricTexts[i] = lines[i];
+                _lyricTimes[i] = times[i];
+            }
+        }
+        else
+        {
+            _lyricCount = 0;
+            _lyricTexts = new string[0];
+            _lyricTimes = new float[0];
+        }
+
+        if (trans != null && times != null)
+        {
+            int tn = Mathf.Min(trans.Length, times.Length);
+            _transCount = tn;
+            _transTexts = new string[tn];
+            _transTimes = new float[tn];
+            for (int i = 0; i < tn; i++)
+            {
+                _transTexts[i] = trans[i];
+                _transTimes[i] = times[i];
+            }
+        }
+        else
+        {
+            _transCount = 0;
+        }
+
+        _hasWordTimings = false;
+        _activeWordCount = 0;
+        _hasMusicLyrics = true;
+        _currentLineIdx = -2;
+
+        ApplyContentLayoutMode(instrumental);
+        string titleStr = string.IsNullOrEmpty(_songName) ? "正在播放" : _songName;
+        if (songTitleText != null) songTitleText.text = titleStr;
+        if (songTitleTMP != null) songTitleTMP.text = titleStr;
+        if (songArtistText != null) songArtistText.text = _singer;
+        if (songArtistTMP != null) songArtistTMP.text = _singer;
+        SetStatus(instrumental ? "♪ 静享此刻 · 纯音乐 ♪" : "");
+
+        if (musicStageRoot != null) musicStageRoot.SetActive(true);
+        ApplyPreviewCover(coverTex);
+        UpdateLyrics(_previewTimeSec);
+    }
+
+    /// <summary>切换离线预览封面（走 64x64 预滤波与切歌 Crossfade 管线）。</summary>
+    public void ApplyPreviewCover(Texture coverTex)
+    {
+        if (coverTex != null)
+        {
+            if (coverRenderTarget != null)
+            {
+                if (!coverRenderTarget.IsCreated()) coverRenderTarget.Create();
+                if ((_hasCover || _coverBlend > 0.003f) && prevCoverRenderTarget != null)
+                {
+                    if (!prevCoverRenderTarget.IsCreated()) prevCoverRenderTarget.Create();
+                    VRCGraphics.Blit(coverRenderTarget, prevCoverRenderTarget);
+                    if (albumCardMat != null) albumCardMat.SetTexture(PropPrevMainTex, prevCoverRenderTarget);
+                }
+                VRCGraphics.Blit(coverTex, coverRenderTarget);
+                if (albumCardMat != null) albumCardMat.SetTexture(PropMainTex, coverRenderTarget);
+                if (themeController != null) themeController.OnCoverDecoded(coverRenderTarget);
+                else if (ambientBackdropMat != null) ambientBackdropMat.SetTexture(PropMainTex, coverRenderTarget);
+            }
+            else
+            {
+                if (albumCardMat != null) albumCardMat.SetTexture(PropMainTex, coverTex);
+                if (themeController != null) themeController.OnCoverDecoded(coverTex);
+                else if (ambientBackdropMat != null) ambientBackdropMat.SetTexture(PropMainTex, coverTex);
+            }
+            _hasCover = true;
+        }
+        else
+        {
+            _hasCover = false;
+        }
+    }
+
+    /// <summary>设置离线预览播放时间与状态。</summary>
+    public void SetPreviewPlayback(float timeSec, bool playing)
+    {
+        _previewModeActive = true;
+        _previewTimeSec = Mathf.Max(0f, timeSec);
+        _previewPlaying = playing;
+        _currentLineIdx = -2;
+        UpdateLyrics(_previewTimeSec);
+    }
+
+    /// <summary>设置离线预览播放/暂停。</summary>
+    public void SetPreviewPlaying(bool playing)
+    {
+        _previewPlaying = playing;
+    }
+
+    /// <summary>退出离线预览模式并恢复真实播放器监听。</summary>
+    public void ExitPreviewMode()
+    {
+        _previewModeActive = false;
+        ClearMusicStage();
     }
 
     #endregion

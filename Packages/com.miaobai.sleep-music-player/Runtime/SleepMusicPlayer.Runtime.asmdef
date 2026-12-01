@@ -3,6 +3,7 @@
     "rootNamespace": "",
     "references": [
         "UnityEngine.UI",
+        "Unity.TextMeshPro",
         "VRC.SDKBase",
         "VRC.SDK3",
         "VRC.Udon",

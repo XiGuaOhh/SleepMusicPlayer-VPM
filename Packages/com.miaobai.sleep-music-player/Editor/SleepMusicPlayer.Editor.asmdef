@@ -4,6 +4,7 @@
     "references": [
         "SleepMusicPlayer.Runtime",
         "UnityEngine.UI",
+        "Unity.TextMeshPro",
         "VRC.SDKBase",
         "VRC.SDKBase.Editor",
         "VRC.SDK3",

@@ -58,7 +58,10 @@ Shader "SleepSanctuary/GPU/CurvedUIText"
                     float sgn = _CurveAngle >= 0.0 ? 1.0 : -1.0;
                     float theta = (p.x / halfW) * halfAng;
                     p.x = radius * sin(theta);
-                    p.z -= sgn * radius * (1.0 - cos(theta));
+                    float scaleX = length(float3(unity_ObjectToWorld[0].x, unity_ObjectToWorld[1].x, unity_ObjectToWorld[2].x));
+                    float scaleZ = length(float3(unity_ObjectToWorld[0].z, unity_ObjectToWorld[1].z, unity_ObjectToWorld[2].z));
+                    float zScaleFix = scaleX / max(scaleZ, 1e-5);
+                    p.z -= sgn * radius * (1.0 - cos(theta)) * zScaleFix;
                 }
 
                 o.pos = UnityObjectToClipPos(float4(p, 1.0));

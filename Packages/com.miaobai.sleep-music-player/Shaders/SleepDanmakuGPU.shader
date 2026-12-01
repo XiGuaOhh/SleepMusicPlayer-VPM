@@ -4,8 +4,9 @@ Shader "SleepSanctuary/DanmakuGPU"
     {
         [PerRendererData] _MainTex ("Font Texture", 2D) = "white" {}
         _Color ("Tint", Color) = (1,1,1,1)
-        _OutlineColor ("Outline Color", Color) = (0,0,0,0.88)
+        _OutlineColor ("Outline Color", Color) = (0,0,0,0.86)
         _OutlineWidth ("Outline Pixel Width", Range(0.5, 3.0)) = 1.6
+        _EdgeFadeWidth ("左右边缘渐隐宽度 (px)", Range(0, 120)) = 56.0
         _CurveAngle ("曲面屏总弧度 (rad)", Range(-1.58, 1.58)) = 0.0
         _StageWidth ("舞台画布宽度 (px)", Float) = 1920.0
         _StageHeight ("舞台画布高度 (px)", Float) = 1080.0
@@ -57,6 +58,7 @@ Shader "SleepSanctuary/DanmakuGPU"
             fixed4 _Color;
             fixed4 _OutlineColor;
             float _OutlineWidth;
+            float _EdgeFadeWidth;
             float _CurveAngle;
             float _StageWidth;
             float _StageHeight;
@@ -76,7 +78,10 @@ Shader "SleepSanctuary/DanmakuGPU"
                     float sgn = _CurveAngle >= 0.0 ? 1.0 : -1.0;
                     float theta = (p.x / halfW) * halfAng;
                     p.x = radius * sin(theta);
-                    p.z -= sgn * radius * (1.0 - cos(theta));
+                    float scaleX = length(float3(unity_ObjectToWorld[0].x, unity_ObjectToWorld[1].x, unity_ObjectToWorld[2].x));
+                    float scaleZ = length(float3(unity_ObjectToWorld[0].z, unity_ObjectToWorld[1].z, unity_ObjectToWorld[2].z));
+                    float zScaleFix = scaleX / max(scaleZ, 1e-5);
+                    p.z -= sgn * radius * (1.0 - cos(theta)) * zScaleFix;
                 }
                 o.vertex = UnityObjectToClipPos(float4(p, 1.0));
                 o.texcoord = v.texcoord;
@@ -86,26 +91,41 @@ Shader "SleepSanctuary/DanmakuGPU"
 
             fixed4 frag(v2f i) : SV_Target
             {
-                // 严格裁剪在屏幕画布矩形内（兼容平面与任意弧度曲面屏，防止弹幕飘出屏幕外）
+                // 严格裁剪在屏幕画布矩形内，并在左右边缘柔和渐入渐出
                 float halfW = max(100.0, _StageWidth * 0.5);
                 float halfH = max(100.0, _StageHeight * 0.5);
                 if (abs(i.canvasXY.x) > halfW || abs(i.canvasXY.y) > halfH) discard;
 
+                float edgeFade = 1.0;
+                if (_EdgeFadeWidth > 1.0)
+                {
+                    edgeFade = smoothstep(halfW, halfW - _EdgeFadeWidth, abs(i.canvasXY.x));
+                }
+
                 float centerA = tex2D(_MainTex, i.texcoord).a;
 
-                // 4-tap GPU 片段描边，彻底替代 UnityEngine.UI.Outline（节省 80% 顶点数，1 DrawCall 批处理）
+                // 8-tap 柔边描边 + 轻微右下柔和投影（1 DrawCall 批处理）
                 float2 off = _MainTex_TexelSize.xy * _OutlineWidth;
-                float outA = max(
-                    max(tex2D(_MainTex, i.texcoord + float2( off.x,  off.y)).a,
-                        tex2D(_MainTex, i.texcoord + float2(-off.x,  off.y)).a),
-                    max(tex2D(_MainTex, i.texcoord + float2( off.x, -off.y)).a,
-                        tex2D(_MainTex, i.texcoord + float2(-off.x, -off.y)).a)
+                float2 diag = off * 0.72;
+                float cardMax = max(
+                    max(tex2D(_MainTex, i.texcoord + float2( off.x, 0)).a,
+                        tex2D(_MainTex, i.texcoord + float2(-off.x, 0)).a),
+                    max(tex2D(_MainTex, i.texcoord + float2(0,  off.y)).a,
+                        tex2D(_MainTex, i.texcoord + float2(0, -off.y)).a)
                 );
+                float diagMax = max(
+                    max(tex2D(_MainTex, i.texcoord + float2( diag.x,  diag.y)).a,
+                        tex2D(_MainTex, i.texcoord + float2(-diag.x,  diag.y)).a),
+                    max(tex2D(_MainTex, i.texcoord + float2( diag.x, -diag.y)).a,
+                        tex2D(_MainTex, i.texcoord + float2(-diag.x, -diag.y)).a)
+                );
+                float shadowA = tex2D(_MainTex, i.texcoord + float2(-off.x * 1.1, off.y * 1.2)).a * 0.55;
+                float outA = max(max(cardMax, diagMax * 0.92), shadowA);
 
-                float finalA = max(centerA, outA * _OutlineColor.a) * i.color.a;
+                float finalA = max(centerA, outA * _OutlineColor.a) * i.color.a * edgeFade;
                 if (finalA < 0.01) discard;
 
-                fixed3 rgb = lerp(_OutlineColor.rgb, i.color.rgb, saturate(centerA * 1.15));
+                fixed3 rgb = lerp(_OutlineColor.rgb, i.color.rgb, saturate(centerA * 1.18));
                 return fixed4(rgb, finalA);
             }
             ENDCG

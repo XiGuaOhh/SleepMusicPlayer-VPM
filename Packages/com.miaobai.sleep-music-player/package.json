@@ -12,6 +12,9 @@
   "vpmDependencies": {
     "com.vrchat.worlds": ">=3.7.0"
   },
+  "dependencies": {
+    "com.unity.textmeshpro": "3.0.6"
+  },
   "author": {
     "name": "vrc-lpos",
     "url": "https://github.com/vrc-lpos"
